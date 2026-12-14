@@ -72,7 +72,7 @@ class PadClient(private val ctx: Context) {
             return@callbackFlow
         }
         val filter = ScanFilter.Builder()
-            .setDeviceName(Protocol.DEVICE_NAME)
+            .setDeviceName(Protocol.APP_NAME)
             .build()
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -92,7 +92,7 @@ class PadClient(private val ctx: Context) {
     @SuppressLint("MissingPermission")
     fun bondedPads(): List<BluetoothDevice> =
         adapter?.bondedDevices
-            ?.filter { it.name?.contains(Protocol.DEVICE_NAME, ignoreCase = true) == true }
+            ?.filter { it.name?.contains(Protocol.APP_NAME, ignoreCase = true) == true }
             ?.toList()
             ?: emptyList()
 

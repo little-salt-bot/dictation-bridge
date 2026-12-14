@@ -25,9 +25,18 @@ The firmware stays a plain ZMK build: everything we add is a module, so
 | App uses the tested codec for its text stream | Done |
 | Shield for nice!nano (`zmk/boards/shields/ble_bridge`) | Written, **not built or flashed yet** |
 | GATT service + typing pump on the board | Not written (next step) |
+| Keyboard link advertises `dctkb` | Done (shield conf) |
+| App link advertises `dctkb-app` | Planned: second advertising set, see Naming |
 
 The shield carries one button that types `a` over USB. That is the first thing
 to flash: it proves enumeration and the HID path before any BLE code exists.
+
+## Next up
+
+1. GATT service + typing pump (the `0x09 STREAM` path end to end).
+2. Second advertising set so the app link shows as `dctkb-app` (see Naming).
+3. Build and flash the shield, then scan with nRF Connect and confirm both
+   names appear.
 
 ## The protocol
 
@@ -50,6 +59,40 @@ this work on ZMK's defaults:
   ZMK's untouched default MTU of 65.
 - `CONFIG_ZMK_USB=y` so the computer link is USB. HID goes to exactly one
   endpoint, and it is never the phone.
+
+## Naming: two links, two names
+
+The board carries two links and each must be unmistakable in a scan:
+
+| Link | Advertised name | Where it is set |
+| --- | --- | --- |
+| Keyboard (computer) | `dctkb` | `CONFIG_ZMK_KEYBOARD_NAME` in the shield conf |
+| Bridge (companion app) | `dctkb-app` | second advertising set, module-owned |
+
+`dctkb` is done. `dctkb-app` is not, and it is not a config line: ZMK owns one
+advertising set with one name.
+
+- ZMK advertises with `BT_LE_ADV_OPT_USE_NAME`, so the name comes from the GAP
+  device name (`app/src/ble.c:59`), which is `CONFIG_BT_DEVICE_NAME`, which
+  defaults to `CONFIG_ZMK_KEYBOARD_NAME` (`app/Kconfig:27-28`).
+- `zmk_ble_set_device_name()` (`app/src/ble.c:358`) does exist and re-advertises
+  with a new name. It is global: it cannot give two names at the same time.
+- Plan: the module creates its **own connectable extended advertising set**
+  (`CONFIG_BT_EXT_ADV=y`, `bt_le_ext_adv_create()`) with its own adv data
+  carrying `dctkb-app`. ZMK keeps its legacy set carrying `dctkb`. Zephyr allows
+  one legacy instance plus extended instances on the same controller.
+- The phone then connects to the `dctkb-app` set. The app filters on that name
+  (`Protocol.APP_NAME`), so it can never attach to the keyboard link.
+
+A phone connection already does **not** break keyboard advertising:
+`update_advertising()` decides from the active profile only
+(`app/src/ble.c:177-190`), so a stray central cannot silence the keyboard link.
+The second set is for clarity, not to repair the radio path.
+
+Open risks for that milestone, to check on hardware: connection-slot budget
+(`CONFIG_BT_MAX_CONN`), the advertising flap when ZMK's `connected()` clears its
+own status (`app/src/ble.c:513`), and extended advertising support on the
+SoftDevice Controller build.
 
 ## Tests
 

@@ -40,7 +40,11 @@ object Protocol {
     const val SEQ_EVENT_TAP: Byte = 0x03
     const val SEQ_EVENT_WAIT: Byte = 0x04
 
-    const val DEVICE_NAME = "SecretPad"
+    // Advertised names. The keyboard link uses KEYBOARD_NAME, the bridge
+    // service the app talks to uses APP_NAME, so a scan can never pick the
+    // wrong one.
+    const val KEYBOARD_NAME = "dctkb"
+    const val APP_NAME = "dctkb-app"
 
     // ---- HID modifier bits (report byte 0) ----
     const val MOD_LCTRL: Byte = 0x01

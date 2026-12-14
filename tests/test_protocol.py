@@ -12,7 +12,7 @@ OP_STREAM = 0x09
 STATUS_OK = 0x00
 STATUS_BAD_LEN = 0x01
 STATUS_UNKNOWN = 0xFF
-CHUNK_MAX = 62
+CHUNK_MAX = 59
 
 
 def decode_stream(frame: bytes) -> tuple[int, bytes]:

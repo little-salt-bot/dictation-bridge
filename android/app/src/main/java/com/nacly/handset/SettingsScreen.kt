@@ -211,7 +211,7 @@ fun SettingsScreen(
                 "Not on the phone: model choice, CUDA/MPS device, global hotkeys, overlay " +
                     "opacity, microphone name, IPC port, and the chat-model cleanup pass.",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF6F7A82),
+                color = Color(0xFFA9B4BC),
             )
             Spacer(Modifier.height(20.dp))
         }
@@ -267,7 +267,7 @@ private fun PickerRow(
                 }
             }
             hint?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF6F7A82))
+                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFA9B4BC))
             }
         }
     }
@@ -288,7 +288,7 @@ private fun SwitchRow(
         Column(Modifier.weight(1f)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             hint?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF6F7A82))
+                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFA9B4BC))
             }
         }
         Switch(checked = checked, onCheckedChange = onChange)
@@ -313,7 +313,7 @@ private fun StepperRow(
             Text(
                 hint ?: "",
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF6F7A82),
+                color = Color(0xFFA9B4BC),
             )
         }
         OutlinedButton(onClick = { onChange((value - 1).coerceIn(range)) }) { Text("-") }
@@ -359,7 +359,7 @@ private fun ReplacementsTable(
             Text(
                 "No rules. Every transcript passes through unchanged.",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF7D8891),
+                color = Color(0xFFAEB9C1),
                 modifier = Modifier.padding(12.dp),
             )
         }
@@ -418,7 +418,7 @@ private fun RuleRow(
                 Icon(
                     Icons.Filled.Close,
                     "Delete rule",
-                    tint = Color(0xFF7D8891),
+                    tint = Color(0xFFAEB9C1),
                     modifier = Modifier.size(16.dp),
                 )
             }

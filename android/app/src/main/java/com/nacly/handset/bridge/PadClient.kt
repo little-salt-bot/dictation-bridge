@@ -274,9 +274,20 @@ class PadClient(private val ctx: Context) {
 
         val svc = g.getService(UUID.fromString(Protocol.MANAGER_SERVICE))
         if (svc == null) {
-            _state.value = PadState.Message("Manager service missing")
             g.disconnect(); g.close()
             gatt = null
+            // Android's robust caching answers service discovery from a cache
+            // it never filled: logcat shows 'pending service discovery, read db
+            // hash first', then 'No server cache available', then an immediate
+            // onSearchComplete with an empty table. The GATT link is fine and
+            // the service is there - only the phone's view is empty. A second
+            // connection does the real walk, so retry once instead of failing.
+            if (depth == 0) {
+                Log.w(TAG, "manager service missing - retrying with a fresh connection")
+                delay(300)
+                return connect(device, depth = 1)
+            }
+            _state.value = PadState.Message("Manager service missing")
             return false
         }
         writeCh = svc.getCharacteristic(UUID.fromString(Protocol.CHAR_WRITE))

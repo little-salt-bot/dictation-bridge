@@ -41,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -86,6 +87,11 @@ private const val MODEL_BASE =
 private const val SAMPLE_RATE = 16_000
 
 private val ACCENT = Color(0xFF70A0AF)
+// Text that has no explicit colour inherits LocalContentColor, which defaults to
+// black when nothing provides it. Everything here sits on BACKGROUND, so the
+// root Surface supplies this instead.
+private val TEXT_ON_DARK = Color(0xFFEAF1F5)
+private val TEXT_MUTED_ON_DARK = Color(0xFFA9B4BC)
 private val BACKGROUND = Color(0xFF101418)
 
 /*
@@ -111,8 +117,23 @@ class MainActivity : ComponentActivity() {
         // Test hook: `--es wav /sdcard/clip.wav` transcribes a file instead of the microphone.
         val wavPath = intent?.getStringExtra("wav")
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = ACCENT, background = BACKGROUND)) {
-                HandsetScreen(wavPath)
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = ACCENT,
+                    background = BACKGROUND,
+                    surface = BACKGROUND,
+                    onPrimary = TEXT_ON_DARK,
+                    onBackground = TEXT_ON_DARK,
+                    onSurface = TEXT_ON_DARK,
+                    onSurfaceVariant = TEXT_MUTED_ON_DARK,
+                )
+            ) {
+                // The Surface is the part that matters: it sets
+                // LocalContentColor, so every Text without a colour argument is
+                // light on this dark background instead of black on black.
+                Surface(color = BACKGROUND, contentColor = TEXT_ON_DARK) {
+                    HandsetScreen(wavPath)
+                }
             }
         }
     }

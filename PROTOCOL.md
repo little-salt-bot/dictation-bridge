@@ -62,7 +62,7 @@ Use as a liveness check after reconnect.
 Request: `09 [seq u8] [dataLen u8] [data bytes UTF-8]`
 Response: `09 [seq] [status]`
 
-- The app splits the text into chunks of at most 62 bytes. Split on
+- The app splits the text into chunks of at most 59 bytes. Split on
   UTF-8 character boundaries - never send a partial character.
 - `seq` starts at 0 and increments per chunk (wraps at 255; a wrap is
   impossible in practice - a stream that long would take minutes).
@@ -137,9 +137,12 @@ The app should warn the user to click into the password field first.
 This firmware side is a ZMK module (`zmk/`), not the ESP32 pad. Two things
 differ from the original, both because ZMK owns the BLE stack:
 
-- **Chunk size is 62.** ZMK's default ATT MTU is 65, and one ATT write carries
-  62 data bytes. The app chunks to 62, so no MTU override is needed and the
-  shield config stays at ZMK's defaults.
+- **Chunk size is 59.** ZMK's default ATT MTU is 65, and one ATT write carries
+  MTU-3 = 62 bytes INCLUDING the 3-byte frame header, so 59 is the most data a
+  write can hold. Chunks of 62 built a 65-byte frame, the stack split it, and
+  the firmware answered status 01 - short dictations typed and long ones did
+  not. At 59 no MTU override is needed and the shield config stays at ZMK's
+  defaults.
 - **Pairing is simpler and weaker.** ZMK refuses pairing once five profiles are
   taken and writes a new bond into the active profile, so a bonded phone would
   occupy a keyboard pairing. Until the security decision lands, the manager

@@ -57,8 +57,8 @@ typed it, so the app sends one chunk at a time.
 Two settings in `zmk/boards/shields/ble_bridge/ble_bridge.conf` are what make
 this work on ZMK's defaults:
 
-- nothing: the app chunks to 62 data bytes, which is exactly one ATT write at
-  ZMK's untouched default MTU of 65.
+- nothing: the app chunks to 59 data bytes, so header plus data is 62 bytes,
+  which is exactly one ATT write at ZMK's untouched default MTU of 65.
 - `CONFIG_ZMK_USB=y` so the computer link is USB. HID goes to exactly one
   endpoint, and it is never the phone.
 

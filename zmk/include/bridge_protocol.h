@@ -17,9 +17,12 @@
 #define BRIDGE_STATUS_UNKNOWN 0xFF
 
 // Largest payload one frame carries. ZMK keeps its default ATT MTU of 65, and
-// one ATT write carries MTU-3 data bytes, so a 3 byte header plus 62 data bytes
-// is exactly one write. Keep in step with Protocol.CHUNK_MAX in the app.
-#define BRIDGE_CHUNK_MAX 62
+// One ATT write carries MTU-3 bytes: at ZMK's default MTU 65 that is 62 bytes,
+// and the 3 byte header lives inside those 62. So the most data one write can
+// carry is 59, not 62 - a 62 byte chunk makes a 65 byte frame, which the stack
+// splits and the server rejects as a bad length. Keep in step with
+// Protocol.CHUNK_MAX in the app.
+#define BRIDGE_CHUNK_MAX 59
 
 struct bridge_stream_frame {
     uint8_t seq;

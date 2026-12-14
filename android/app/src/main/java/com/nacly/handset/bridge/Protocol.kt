@@ -19,11 +19,13 @@ object Protocol {
     const val STATUS_BUSY: Byte = 0x04
     const val STATUS_UNKNOWN: Byte = 0xFF.toByte()
 
-    // Max data bytes per STREAM chunk. ZMK's default ATT MTU is 65, and an
-    // ATT write carries MTU-3 data bytes, so one write holds the 3-byte frame
-    // header plus 62 data bytes. Do not raise this without raising the
-    // firmware MTU too.
-    const val CHUNK_MAX = 62
+    // Max data bytes per STREAM chunk. ZMK's default ATT MTU is 65 and one ATT
+    // write carries MTU-3 = 62 bytes, so the 3-byte frame header has to fit
+    // inside those 62 too: 62 - 3 = 59 data bytes. A 62-byte chunk makes a
+    // 65-byte frame, the stack splits it, and the firmware answers status 01
+    // (bad length) - short dictations passed and long ones failed. Do not
+    // raise this without raising the firmware MTU first.
+    const val CHUNK_MAX = 59
 
     // Max (modifier, key) pairs per SHORTCUT frame. A SHORTCUT is one write, so
     // it must fit the same 62 bytes: 2 header + 2 per pair leaves 30 pairs.

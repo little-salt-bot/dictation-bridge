@@ -78,6 +78,7 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.firstOrNull
 
 private const val MODEL_BASE =
     "https://github.com/little-salt-bot/dictation-handset-models/releases/download/model-v1"
@@ -561,13 +562,14 @@ private fun modelFilesPresent(dir: File): Boolean =
 private suspend fun pickPad(pad: PadClient): BluetoothDevice? {
     val bonded = pad.bondedPads()
     if (bonded.isNotEmpty()) return bonded.first()
+    // Take the FIRST hit and stop. scan() is a callbackFlow that only closes on
+    // a scan failure, so collecting it drains forever and the outer timeout
+    // throws away the device it already found - the app then reported "none
+    // found" while logcat showed the board being seen hundreds of times.
+    // firstOrNull() cancels the flow, which stops the scan via awaitClose.
     return runCatching {
         kotlinx.coroutines.withTimeoutOrNull(25_000) {
-            var found: BluetoothDevice? = null
-            pad.scan().collect {
-                if (found == null) found = it.device
-            }
-            found
+            pad.scan().firstOrNull()?.device
         }
     }.getOrNull()
 }

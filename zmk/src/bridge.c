@@ -378,6 +378,13 @@ static void bridge_init(void) {
     for (int i = 0; i < 6; i++) {
         app_addr.a.val[i] = dev_id[i];
     }
+    // Flip a low byte before forcing the static-random bits. The nRF public
+    // address comes from the same FICR bytes, so an unflipped copy is the
+    // keyboard's public address wearing a random type: Android logs
+    // "Address type mismatch", keeps one record for both, and the connect
+    // lands on the keyboard identity. A different value gives the app link a
+    // genuinely separate device on the phone.
+    app_addr.a.val[0] ^= 0xFF;
     app_addr.a.val[5] |= 0xC0; // static random address
 
     int app_id = bt_id_create(&app_addr, NULL);

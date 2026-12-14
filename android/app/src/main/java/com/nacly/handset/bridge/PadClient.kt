@@ -111,11 +111,6 @@ class PadClient(private val ctx: Context) {
 
     // ---- Connect ----
 
-    // The bridge advertises dctkb-app and needs no bond; an older pad with
-    // encrypted characteristics still does.
-    private fun needsBond(device: BluetoothDevice): Boolean =
-        device.name?.contains(Protocol.APP_NAME, ignoreCase = true) != true
-
     @SuppressLint("MissingPermission")
     suspend fun connect(device: BluetoothDevice, depth: Int = 0): Boolean {
         _state.value = PadState.Connecting(device.name ?: "SecretPad")
@@ -140,9 +135,9 @@ class PadClient(private val ctx: Context) {
                         if (!connected.isCompleted) connected.complete(true)
                         // Bond first if needed: encrypted chars will not
                         // accept the CCCD write until the link is encrypted.
-                        if (needsBond(device) && device.bondState == BluetoothDevice.BOND_NONE) {
-                            device.createBond()
-                        }
+                        // No bonding: the bridge service is unencrypted, and a
+                        // bond on this address is a keyboard pairing to ZMK,
+                        // which wants a passkey and fails.
                         g.requestMtu(185)
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
@@ -202,30 +197,9 @@ class PadClient(private val ctx: Context) {
             return false
         }
 
-        // 2. Bonding: wait for BOND_BONDED before touching encrypted chars.
-        // The bridge service is deliberately unencrypted, so a bridge link is
-        // used unbonded - a bond would consume one of ZMK's keyboard profiles.
-        if (needsBond(device) && device.bondState != BluetoothDevice.BOND_BONDED) {
-            val bondOk = withTimeoutOrNull(30_000) {
-                while (device.bondState == BluetoothDevice.BOND_BONDING) delay(200)
-                device.bondState == BluetoothDevice.BOND_BONDED
-            } == true
-            if (!bondOk) {
-                _state.value = PadState.Message("Pairing failed or was cancelled")
-                g.disconnect(); g.close()
-                gatt = null
-                return false
-            }
-            // Android drops and re-establishes the link right after bonding
-            // on many stacks. The current gatt object is dead after that.
-            // If the link died, tear it down and reconnect fresh; the bond
-            // survives, so the second pass skips this block.
-            delay(300)
-            if (!linkUp) {
-                g.disconnect(); g.close()
-                return retryConnect(device, bondedRetry = true, depth = depth)
-            }
-        }
+        // 2. No pairing step. The bridge service is unencrypted by design. A bond
+        // on this address is a keyboard pairing to ZMK, which asks for a passkey
+        // and fails, and it would also consume one of ZMK's keyboard profiles.
 
         // 3. MTU (already requested on connect; await its callback)
         val mtuOk = withTimeoutOrNull(5_000) { mtuDone.await() } == true
@@ -297,14 +271,6 @@ class PadClient(private val ctx: Context) {
         return true
     }
 
-    // Fresh connect after the first link died post-bond.
-    // A3: explicit depth param instead of relying on the bond-state gate
-    // to stop recursion. Depth >= 1 refuses a third attempt.
-    private suspend fun retryConnect(device: BluetoothDevice, bondedRetry: Boolean, depth: Int = 0): Boolean {
-        if (!bondedRetry || depth >= 1) return false
-        _state.value = PadState.Connecting(device.name ?: "SecretPad")
-        return connect(device, depth + 1)
-    }
 
     private fun disconnectStale() {
         gatt?.disconnect()

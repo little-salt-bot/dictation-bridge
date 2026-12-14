@@ -324,7 +324,7 @@ private fun HandsetScreen(wavPath: String? = null) {
                         padStatus = ""
                         val device = withContext(Dispatchers.IO) { pickPad(pad) }
                         if (device == null) {
-                            padStatus = "Pad: none found - is it powered and bonded?"
+                            padStatus = "Pad: none found - is the board powered and advertising dctkb-app?"
                             padReady = false
                         } else {
                             val ok = withContext(Dispatchers.IO) { pad.connect(device) }

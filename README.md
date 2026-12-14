@@ -165,6 +165,20 @@ bytes by default, and flags + name + service UUID is 32. Exceeding the cap fails
 at runtime with packet-too-long, so the set exists but never advertises. The
 module now has a `BUILD_ASSERT` on the length, so the next change that grows the
 data fails the build instead of the radio.
+
+### Why the set was created too early
+
+With both caps raised, `bt_le_ext_adv_create()` still failed, with `-EAGAIN`. That
+return value has one meaning in Zephyr: `BT_DEV_READY` is not set yet
+(`zephyr/subsys/bluetooth/host/adv.c`). The host does not set that bit in
+`bt_init()` when `CONFIG_BT_SETTINGS` is on and no identity is stored yet - it
+leaves it to whoever calls `settings_load()`, which is ZMK, later. No init
+priority can be ordered after that, so the set is created from a thread that
+waits for `bt_is_ready()` first.
+
+The diagnosis came from the board itself: with `CONFIG_BRIDGE_SELFTEST=y` it
+types its result into the focused window over the keyboard link that already
+works.
 The firmware side of the link is not written yet, so today the board types
 only the test key.
 

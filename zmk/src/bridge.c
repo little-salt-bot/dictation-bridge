@@ -307,6 +307,9 @@ BUILD_ASSERT(BRIDGE_AD_LEN <= CONFIG_BT_CTLR_ADV_DATA_LEN_MAX,
              "app advertising data does not fit one set; raise CONFIG_BT_CTLR_ADV_DATA_LEN_MAX");
 
 static void start_bridge_adv(void) {
+    if (bridge_adv == NULL) {
+        return;
+    }
     int err = bt_le_ext_adv_start(bridge_adv, BT_LE_EXT_ADV_START_DEFAULT);
     if (err == -EALREADY) {
         return;
@@ -337,30 +340,52 @@ static void conn_disconnected(struct bt_conn *conn, uint8_t reason) {
     ARG_UNUSED(conn);
     ARG_UNUSED(reason);
     notify_enabled = false;
-    start_bridge_adv();
+    if (bridge_adv != NULL) {
+        start_bridge_adv();
+    }
 }
 
 BT_CONN_CB_DEFINE(bridge_conn_cb) = {
     .disconnected = conn_disconnected,
 };
 
-static int bridge_init(void) {
-    // 90 (APPLICATION_INIT_PRIORITY) runs after ZMK's BLE init at 50, so
-    // bt_enable() has already completed.
+// Runs in its own thread, not in SYS_INIT: bt_le_ext_adv_create() returns
+// -EAGAIN until the host sets BT_DEV_READY, and with CONFIG_BT_SETTINGS the
+// host only finishes once ZMK loads its stored identity, which is later than
+// any init priority guarantees.
+static void bridge_init(void) {
+    int waited = 0;
+    while (!bt_is_ready()) {
+        if (waited >= 30000) {
+            LOG_ERR("bluetooth host never became ready");
+            SELFTEST("BRIDGE NOBT %d", waited / 1000);
+            return;
+        }
+        k_msleep(100);
+        waited += 100;
+    }
+
     int err = bt_le_ext_adv_create(BT_LE_EXT_ADV_CONN, &bridge_adv_cb, &bridge_adv);
     if (err) {
         LOG_ERR("cannot create the app advertising set (err %d)", err);
         SELFTEST("BRIDGE E%d CREATE", err);
-        return err;
+        return;
     }
     err = bt_le_ext_adv_set_data(bridge_adv, bridge_ad, ARRAY_SIZE(bridge_ad), NULL, 0);
     if (err) {
         LOG_ERR("cannot set app advertising data (err %d)", err);
         SELFTEST("BRIDGE E%d DATA", err);
-        return err;
+        return;
     }
     start_bridge_adv();
-    return 0;
 }
 
-SYS_INIT(bridge_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+static void bridge_init_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+    bridge_init();
+}
+
+K_THREAD_DEFINE(bridge_init_tid, 2048, bridge_init_thread, NULL, NULL, NULL, K_PRIO_PREEMPT(7), 0,
+                0);

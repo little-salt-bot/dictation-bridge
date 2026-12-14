@@ -14,6 +14,7 @@
 
 #include <zmk/event_manager.h>
 #include <zmk/events/keycode_state_changed.h>
+#include <zmk/endpoints.h>
 #include <zmk/keys.h>
 #include <zmk/usb.h>
 
@@ -138,6 +139,45 @@ static int type_char(uint8_t c) {
     k_msleep(CONFIG_BRIDGE_GAP_MS);
     return 0;
 }
+
+// ---- Self test ------------------------------------------------------------
+// When the app link cannot advertise there is no way to see why: the board has
+// no display and the phone cannot connect to it. This build types the result
+// into whatever has focus on the computer instead, over the keyboard link that
+// already works.
+
+#if IS_ENABLED(CONFIG_BRIDGE_SELFTEST)
+static char selftest_msg[32];
+
+#define SELFTEST(fmt, ...) snprintf(selftest_msg, sizeof(selftest_msg), fmt, __VA_ARGS__)
+
+static void selftest_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+
+    // The message goes out three times: the keyboard link is often still
+    // reconnecting right after a reset.
+    int sent = 0;
+    while (sent < 3) {
+        if (selftest_msg[0] != '\0' && zmk_endpoint_is_connected()) {
+            LOG_INF("selftest: %s", selftest_msg);
+            for (const char *p = selftest_msg; *p != '\0'; p++) {
+                type_char((uint8_t)*p);
+            }
+            type_char('\n');
+            sent++;
+        }
+        k_msleep(3000);
+    }
+    selftest_msg[0] = '\0';
+}
+
+K_THREAD_DEFINE(selftest_tid, 1024, selftest_thread, NULL, NULL, NULL, K_PRIO_PREEMPT(9), 0, 0);
+
+#else
+#define SELFTEST(...) ((void)0)
+#endif
 
 // ---- Notify ---------------------------------------------------------------
 
@@ -273,9 +313,11 @@ static void start_bridge_adv(void) {
     }
     if (err) {
         LOG_ERR("app advertising failed to start (err %d)", err);
+        SELFTEST("BRIDGE E%d START", err);
         return;
     }
     LOG_INF("advertising as %s", BRIDGE_ADV_NAME);
+    SELFTEST("BRIDGE OK %s", BRIDGE_ADV_NAME);
 }
 
 static void adv_connected(struct bt_le_ext_adv *adv, struct bt_le_ext_adv_connected_info *info) {
@@ -308,11 +350,13 @@ static int bridge_init(void) {
     int err = bt_le_ext_adv_create(BT_LE_EXT_ADV_CONN, &bridge_adv_cb, &bridge_adv);
     if (err) {
         LOG_ERR("cannot create the app advertising set (err %d)", err);
+        SELFTEST("BRIDGE E%d CREATE", err);
         return err;
     }
     err = bt_le_ext_adv_set_data(bridge_adv, bridge_ad, ARRAY_SIZE(bridge_ad), NULL, 0);
     if (err) {
         LOG_ERR("cannot set app advertising data (err %d)", err);
+        SELFTEST("BRIDGE E%d DATA", err);
         return err;
     }
     start_bridge_adv();

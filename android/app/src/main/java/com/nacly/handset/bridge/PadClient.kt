@@ -1,0 +1,455 @@
+// PadClient.kt - BLE GATT client for the SecretPad manager service.
+//
+// Wraps Android's BluetoothLeScanner + BluetoothGatt with a coroutine
+// flow. Connect sequence matters: bond first (the manager
+// characteristics are WRITE_AUTHEN/WRITE_ENC, so the CCCD write and
+// every command need encryption), then MTU, then discovery, then
+// subscribe. Each GATT op completes before the next starts - parallel
+// ops silently fail on most Android stacks. Protocol framing mirrors
+// firmware PROTOCOL.md v1.
+
+package com.nacly.handset.bridge
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
+import kotlin.coroutines.resume
+
+sealed interface PadState {
+    data object Idle : PadState
+    data object Scanning : PadState
+    data class Connecting(val name: String) : PadState
+    data object Ready : PadState
+    data class Message(val text: String) : PadState
+}
+
+data class ScanHit(val device: BluetoothDevice, val rssi: Int)
+
+@SuppressLint("MissingPermission")
+class PadClient(private val ctx: Context) {
+
+    private val bt = ctx.getSystemService(BluetoothManager::class.java)
+    private val adapter = bt?.adapter
+
+    private var gatt: BluetoothGatt? = null
+    private var writeCh: BluetoothGattCharacteristic? = null
+    private var notifyCh: BluetoothGattCharacteristic? = null
+
+    private val _state = MutableStateFlow<PadState>(PadState.Idle)
+    val state: StateFlow<PadState> = _state.asStateFlow()
+
+    private val pending = MutableStateFlow<ByteArray?>(null)
+
+    // ---- Scanning ----
+
+    @SuppressLint("MissingPermission")
+    fun scan(): Flow<ScanHit> = callbackFlow {
+        val scanner = adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            close()
+            return@callbackFlow
+        }
+        val filter = ScanFilter.Builder()
+            .setDeviceName(Protocol.DEVICE_NAME)
+            .build()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                trySend(ScanHit(result.device, result.rssi))
+            }
+        }
+        scanner.startScan(listOf(filter), settings, cb)
+        awaitClose { scanner.stopScan(cb) }
+    }
+
+    // Bonded devices matching the pad's advertised name. A pad that is
+    // already bonded + connected to this phone stops advertising, so a
+    // scan can never see it - direct connect by MAC is the only path.
+    @SuppressLint("MissingPermission")
+    fun bondedPads(): List<BluetoothDevice> =
+        adapter?.bondedDevices
+            ?.filter { it.name?.contains(Protocol.DEVICE_NAME, ignoreCase = true) == true }
+            ?.toList()
+            ?: emptyList()
+
+    // True when the BT adapter exists and is on. Checked before any scan or
+    // connect: with BT off, bluetoothLeScanner is null and the scan flow
+    // closes with zero emissions - first{} on it throws (crash class,
+    // Pixel logcat 2026-09-28: NoSuchElementException from startScan).
+    fun btReady(): Boolean = adapter?.isEnabled == true
+
+    // ---- Connect ----
+    //
+    // Sequenced: CONNECT -> (bond if needed) -> MTU -> DISCOVER ->
+    // SUBSCRIBE. Every step waits for its callback; a failed step
+    // completes the deferred with false so the UI shows the real
+    // failure instead of hanging on Connecting.
+
+    // ---- Connect ----
+
+    @SuppressLint("MissingPermission")
+    suspend fun connect(device: BluetoothDevice, depth: Int = 0): Boolean {
+        _state.value = PadState.Connecting(device.name ?: "SecretPad")
+        disconnectStale()
+
+        val connected = CompletableDeferred<Boolean>()
+        val mtuDone = CompletableDeferred<Boolean>()
+        val discovered = CompletableDeferred<Boolean>()
+        val subscribed = CompletableDeferred<Boolean>()
+        var linkUp = false
+
+        val gattCb = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(
+                g: BluetoothGatt, status: Int, newState: Int
+            ) {
+                when (newState) {
+                    BluetoothProfile.STATE_CONNECTED -> {
+                        linkUp = true
+                        // Complete the gate NOW - the link is up. Missing
+                        // this made every connect wait out its full 10s
+                        // timeout against an already-alive GATT link.
+                        if (!connected.isCompleted) connected.complete(true)
+                        // Bond first if needed: encrypted chars will not
+                        // accept the CCCD write until the link is encrypted.
+                        if (device.bondState == BluetoothDevice.BOND_NONE) {
+                            device.createBond()
+                        }
+                        g.requestMtu(185)
+                    }
+                    BluetoothProfile.STATE_DISCONNECTED -> {
+                        linkUp = false
+                        if (!connected.isCompleted) {
+                            connected.complete(false)
+                        } else if (gatt === g) {
+                            // Post-Ready drop with nobody waiting on the
+                            // connect gate. Publish the loss so the status
+                            // card stops claiming "Connected" and the next
+                            // resumeConnection() actually rescans (it
+                            // early-returns while Ready - a stale Ready
+                            // made the app lie after a background drop).
+                            // Guard: disconnect()/disconnectStale() null
+                            // `gatt` before the callback can fire, so a
+                            // user-initiated Rescan never shows this.
+                            _state.value = PadState.Message("Pad link lost")
+                            g.close()
+                            gatt = null
+                        }
+                    }
+                }
+            }
+
+            override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+                if (!mtuDone.isCompleted) mtuDone.complete(status == 0)
+            }
+
+            override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                if (!discovered.isCompleted) discovered.complete(status == 0)
+            }
+
+            override fun onDescriptorWrite(
+                g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int
+            ) {
+                if (!subscribed.isCompleted) subscribed.complete(status == 0)
+            }
+
+            override fun onCharacteristicChanged(
+                g: BluetoothGatt,
+                c: BluetoothGattCharacteristic,
+                value: ByteArray
+            ) {
+                pending.value = value
+            }
+        }
+
+        val g = device.connectGatt(ctx, false, gattCb, BluetoothDevice.TRANSPORT_LE)
+        gatt = g
+
+        // 1. GATT link
+        val linkOk = withTimeoutOrNull(10_000) { connected.await() } == true
+        if (!linkOk) {
+            _state.value = PadState.Message("Could not connect (no response from pad)")
+            g.disconnect(); g.close()
+            gatt = null
+            return false
+        }
+
+        // 2. Bonding: wait for BOND_BONDED before touching encrypted chars.
+        if (device.bondState != BluetoothDevice.BOND_BONDED) {
+            val bondOk = withTimeoutOrNull(30_000) {
+                while (device.bondState == BluetoothDevice.BOND_BONDING) delay(200)
+                device.bondState == BluetoothDevice.BOND_BONDED
+            } == true
+            if (!bondOk) {
+                _state.value = PadState.Message("Pairing failed or was cancelled")
+                g.disconnect(); g.close()
+                gatt = null
+                return false
+            }
+            // Android drops and re-establishes the link right after bonding
+            // on many stacks. The current gatt object is dead after that.
+            // If the link died, tear it down and reconnect fresh; the bond
+            // survives, so the second pass skips this block.
+            delay(300)
+            if (!linkUp) {
+                g.disconnect(); g.close()
+                return retryConnect(device, bondedRetry = true, depth = depth)
+            }
+        }
+
+        // 3. MTU (already requested on connect; await its callback)
+        val mtuOk = withTimeoutOrNull(5_000) { mtuDone.await() } == true
+        if (!mtuOk) {
+            // Non-fatal on devices that cap MTU; discovery still works.
+        }
+
+        // 4. Service discovery
+        if (!g.discoverServices()) {
+            _state.value = PadState.Message("Discovery failed to start")
+            g.disconnect(); g.close()
+            gatt = null
+            return false
+        }
+        val discOk = withTimeoutOrNull(8_000) { discovered.await() } == true
+        if (!discOk) {
+            _state.value = PadState.Message("Service discovery timed out")
+            g.disconnect(); g.close()
+            gatt = null
+            return false
+        }
+
+        val svc = g.getService(UUID.fromString(Protocol.MANAGER_SERVICE))
+        if (svc == null) {
+            _state.value = PadState.Message("Manager service missing")
+            g.disconnect(); g.close()
+            gatt = null
+            return false
+        }
+        writeCh = svc.getCharacteristic(UUID.fromString(Protocol.CHAR_WRITE))
+        notifyCh = svc.getCharacteristic(UUID.fromString(Protocol.CHAR_NOTIFY))
+
+        // 5. Subscribe to notify. The CCCD write on an encrypted char
+        // triggers pairing if it has not happened yet; the bond wait
+        // above usually got there first.
+        var subOk = false
+        notifyCh?.let { ch ->
+            for (attempt in 1..3) {
+                g.setCharacteristicNotification(ch, true)
+                val cccd = ch.descriptors.firstOrNull()
+                if (cccd == null) break
+                // Android 13+ rejects writeDescriptor() without an
+                // explicit value (compat flag 386727721). The two-arg
+                // overload returns an Int error code (0 = queued), the
+                // one-arg returns Boolean - normalize both to Boolean.
+                val queued = if (Build.VERSION.SDK_INT >= 33) {
+                    g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == 0
+                } else {
+                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    g.writeDescriptor(cccd)
+                }
+                if (queued && withTimeoutOrNull(5_000) { subscribed.await() } == true) {
+                    subOk = true
+                    break
+                }
+                // CCCD write can silently fail pre-bonding; one retry
+                // after the bond settles usually lands.
+                delay(400)
+            }
+        }
+        if (!subOk) {
+            _state.value = PadState.Message("Could not subscribe (pairing may have failed)")
+            g.disconnect(); g.close()
+            gatt = null
+            return false
+        }
+
+        _state.value = PadState.Ready
+        return true
+    }
+
+    // Fresh connect after the first link died post-bond.
+    // A3: explicit depth param instead of relying on the bond-state gate
+    // to stop recursion. Depth >= 1 refuses a third attempt.
+    private suspend fun retryConnect(device: BluetoothDevice, bondedRetry: Boolean, depth: Int = 0): Boolean {
+        if (!bondedRetry || depth >= 1) return false
+        _state.value = PadState.Connecting(device.name ?: "SecretPad")
+        return connect(device, depth + 1)
+    }
+
+    private fun disconnectStale() {
+        gatt?.disconnect()
+        gatt?.close()
+        gatt = null
+    }
+
+    // ---- Command send / notify receive ----
+
+    // timeoutMs: streaming ACKs arrive AFTER the pad typed the chunk, so a
+    // large chunk needs seconds, not milliseconds. Default covers PING.
+    private suspend fun sendCmd(payload: ByteArray, timeoutMs: Long = 4000): ByteArray? =
+        withTimeoutOrNull(timeoutMs) {
+            val ch = writeCh ?: return@withTimeoutOrNull null
+            pending.value = null
+            ch.value = payload
+            val status: Boolean? = gatt?.writeCharacteristic(ch)
+            val writeOk = status == true
+            if (!writeOk) return@withTimeoutOrNull null
+            pending.first { it != null }
+        }
+
+    suspend fun ping(): Boolean {
+        val r = sendCmd(byteArrayOf(Protocol.OP_PING)) ?: return false
+        return r.size >= 3 && r[2] == 0xAA.toByte()
+    }
+
+    // Type plain text on the computer - the same chunked STREAM op the
+    // vault tap uses, wrapped so deck macros can interleave text with
+    // shortcuts. Returns true when every chunk ACKed.
+    suspend fun sendTypeText(text: String): Boolean {
+        if (text.isEmpty()) return true
+        return streamSecret(text.toCharArray()) { _, _ -> } >= 0
+    }
+
+    // Press one shortcut sequence: pairs of (modifier mask, HID usage).
+    // A pair with usage 0x00 is a ~60ms WAIT tick. The pad ACKs
+    // [0x0A][0][status] after executing ALL pairs - flow control mirrors
+    // STREAM: nothing else goes out until the ACK lands.
+    // Returns true on status 0x00, false on any failure/timeout.
+    suspend fun sendShortcut(pairs: List<Pair<Byte, Byte>>): Boolean {
+        if (pairs.isEmpty() || pairs.size > Protocol.SHORTCUT_MAX_PAIRS) return false
+        val payload = ByteArray(2 + 2 * pairs.size)
+        payload[0] = Protocol.OP_SHORTCUT
+        payload[1] = pairs.size.toByte()
+        pairs.forEachIndexed { i, (m, k) ->
+            payload[2 + 2 * i] = m
+            payload[3 + 2 * i] = k
+        }
+        // Worst case ~60 pairs x ~76ms = ~4.5s; give 10s before giving up.
+        val r = sendCmd(payload, timeoutMs = 10_000)
+        return r != null && r.size >= 3 &&
+            r[0] == Protocol.OP_SHORTCUT &&
+            r[1] == 0.toByte() &&
+            r[2] == Protocol.STATUS_OK
+    }
+
+    // v3.2: run a cumulative key-event sequence (OP_SEQ). Mods stay held
+    // across DOWNs until UP; TAP = down + 8ms + up. WAITs pace the run.
+    // The pad ACKs after the whole sequence, so a screenshot-style chord
+    // lands exactly once. Same flow control as sendShortcut.
+    suspend fun sendSeq(events: List<KeyEvent>): Boolean {
+        if (events.isEmpty() || events.size > Protocol.SEQ_MAX_EVENTS) return false
+        // Worst frame: 60 key events x 5 bytes = 302 > header budget, so
+        // the pad chunks count only key events; waits are 3 bytes. Cap at
+        // 240 data bytes like STREAM and refuse oversized macros here.
+        var bytes = 0
+        for (e in events) {
+            bytes += if (e.type == KeyEvent.Kind.WAIT) 3 else 4
+        }
+        if (bytes > Protocol.CHUNK_MAX) return false
+        val payload = ByteArray(2 + bytes)
+        payload[0] = Protocol.OP_SEQ
+        payload[1] = events.size.toByte()
+        var o = 2
+        for (e in events) {
+            when (e.type) {
+                KeyEvent.Kind.WAIT -> {
+                    payload[o++] = Protocol.SEQ_EVENT_WAIT
+                    payload[o++] = (e.ms.toInt() and 0xFF).toByte()
+                    payload[o++] = ((e.ms.toInt() shr 8) and 0xFF).toByte()
+                }
+                KeyEvent.Kind.DOWN -> {
+                    payload[o++] = Protocol.SEQ_EVENT_DOWN
+                    payload[o++] = e.mod.toByte()
+                    payload[o++] = e.key.toByte()
+                    payload[o++] = 0  // no per-event wait
+                }
+                KeyEvent.Kind.UP -> {
+                    payload[o++] = Protocol.SEQ_EVENT_UP
+                    payload[o++] = e.mod.toByte()
+                    payload[o++] = e.key.toByte()
+                    payload[o++] = 0
+                }
+                KeyEvent.Kind.TAP -> {
+                    payload[o++] = Protocol.SEQ_EVENT_TAP
+                    payload[o++] = e.mod.toByte()
+                    payload[o++] = e.key.toByte()
+                    payload[o++] = 0
+                }
+            }
+        }
+        // Typing + waits: 60 events could sum to ~30s worst case; 45s cap.
+        val r = sendCmd(payload, timeoutMs = 45_000)
+        return r != null && r.size >= 3 &&
+            r[0] == Protocol.OP_SEQ &&
+            r[1] == 0.toByte() &&
+            r[2] == Protocol.STATUS_OK
+    }
+
+    // Stream one text to the pad, typing it over HID chunk by chunk.
+    // Flow control per PROTOCOL.md v2: send chunk 0, wait for its ACK,
+    // send chunk 1... The pad types each chunk BEFORE ACKing, so chunks
+    // can never interleave. Chunk splits land on UTF-8 boundaries.
+    // Returns the number of chunks typed, or -1 on failure (with reason
+    // in onStatus when provided).
+    suspend fun streamSecret(secret: CharArray, onProgress: (Int, Int) -> Unit = { _, _ -> }): Int {
+        val bytes = secret.concatToString().toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty()) return 0
+
+        // Split without breaking a character. The splitter is covered by
+        // BridgeCodecTest against the firmware's own test corpus.
+        val chunks = BridgeCodec.chunks(secret.concatToString())
+        // Local copy only - zero it as soon as the stream is done.
+        val total = chunks.size
+        try {
+            for ((seq, chunk) in chunks.withIndex()) {
+                val payload = BridgeCodec.streamFrame(seq, chunk)
+                // The ACK notify fires AFTER the pad typed this chunk.
+                // 240 chars x 16ms typing = ~4s; give 15s before giving up.
+                val r = sendCmd(payload, timeoutMs = 15_000)
+                val ok = BridgeCodec.isAckOk(r, seq)
+                if (!ok) return -1
+                onProgress(seq + 1, total)
+            }
+        } finally {
+            bytes.fill(0)
+            chunks.forEach { it.fill(0) }
+        }
+        return total
+    }
+
+    @SuppressLint("MissingPermission")
+    fun disconnect() {
+        // Publish the loss FIRST: onConnectionStateChange's guard treats
+        // any gatt but the current one as stale and skips publishing, so
+        // a user-initiated disconnect (Lock app / rescan) would otherwise
+        // leave the client state stuck at Ready - a zombie "connected".
+        _state.value = PadState.Idle
+        val g = gatt
+        gatt = null
+        g?.disconnect()
+        g?.close()
+    }
+}

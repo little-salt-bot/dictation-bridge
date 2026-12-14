@@ -1,0 +1,21 @@
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# ZMK / Zephyr
+zmk/build/
+build/
+*.uf2
+*.hex
+*.bin
+
+# Host tests
+tests/a.out
+__pycache__/
+android/.kotlin/

@@ -1,0 +1,14 @@
+# Options for the ZMK BLE bridge module.
+
+config BRIDGE_TAP_MS
+    int "Hold time for one character, in milliseconds"
+    default 10
+    help
+      How long a key stays pressed. Ten milliseconds is enough for a USB host
+      polling every millisecond, and safe for slow applications.
+
+config BRIDGE_GAP_MS
+    int "Pause between characters, in milliseconds"
+    default 10
+    help
+      Ten here gives about fifty characters a second.

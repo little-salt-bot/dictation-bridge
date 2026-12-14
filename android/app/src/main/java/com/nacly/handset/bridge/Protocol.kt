@@ -1,0 +1,50 @@
+// Protocol constants + framing for SecretPad Manager GATT service.
+// Mirrors firmware PROTOCOL.md v2.4 (streaming, no storage, shortcuts).
+
+package com.nacly.handset.bridge
+
+object Protocol {
+    const val MANAGER_SERVICE = "8f1a4c50-9ab1-4e5f-8c2d-000000000001"
+    const val CHAR_WRITE = "8f1a4c50-9ab1-4e5f-8c2d-000000000002"
+    const val CHAR_NOTIFY = "8f1a4c50-9ab1-4e5f-8c2d-000000000003"
+
+    const val OP_PING: Byte = 0x01
+    const val OP_STREAM: Byte = 0x09
+    const val OP_SHORTCUT: Byte = 0x0A
+    // v3.2 key-event sequencer: cumulative hold-state key events.
+    const val OP_SEQ: Byte = 0x0B
+
+    const val STATUS_OK: Byte = 0x00
+    const val STATUS_BAD_LEN: Byte = 0x01
+    const val STATUS_BUSY: Byte = 0x04
+    const val STATUS_UNKNOWN: Byte = 0xFF.toByte()
+
+    // Max data bytes per STREAM chunk. Firmware MTU is 255; leave room
+    // for the 3-byte header inside one write.
+    const val CHUNK_MAX = 240
+
+    // Max (modifier, key) pairs per SHORTCUT frame (firmware caps at 60).
+    const val SHORTCUT_MAX_PAIRS = 60
+
+    // OP_SEQ frame: [0x0B][n][events...]; each event 4 or 5 bytes:
+    //   kind 0x01 DOWN | 0x02 UP | 0x03 TAP: [kind][mod][usage][waitMs]
+    //   kind 0x04 WAIT: [kind][msLo][msHi]  (uint16, 1-5000ms)
+    // 60 events covers any sane macro; firmware rejects more.
+    const val SEQ_MAX_EVENTS = 60
+    const val SEQ_EVENT_DOWN: Byte = 0x01
+    const val SEQ_EVENT_UP: Byte = 0x02
+    const val SEQ_EVENT_TAP: Byte = 0x03
+    const val SEQ_EVENT_WAIT: Byte = 0x04
+
+    const val DEVICE_NAME = "SecretPad"
+
+    // ---- HID modifier bits (report byte 0) ----
+    const val MOD_LCTRL: Byte = 0x01
+    const val MOD_LSHIFT: Byte = 0x02
+    const val MOD_LALT: Byte = 0x04
+    const val MOD_LGUI: Byte = 0x08
+    const val MOD_RCTRL: Byte = 0x10
+    const val MOD_RSHIFT: Byte = 0x20
+    const val MOD_RALT: Byte = 0x40
+    const val MOD_RGUI: Byte = 0x80.toByte()
+}

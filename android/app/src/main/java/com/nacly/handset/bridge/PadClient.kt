@@ -111,6 +111,11 @@ class PadClient(private val ctx: Context) {
 
     // ---- Connect ----
 
+    // The bridge advertises dctkb-app and needs no bond; an older pad with
+    // encrypted characteristics still does.
+    private fun needsBond(device: BluetoothDevice): Boolean =
+        device.name?.contains(Protocol.APP_NAME, ignoreCase = true) != true
+
     @SuppressLint("MissingPermission")
     suspend fun connect(device: BluetoothDevice, depth: Int = 0): Boolean {
         _state.value = PadState.Connecting(device.name ?: "SecretPad")
@@ -135,7 +140,7 @@ class PadClient(private val ctx: Context) {
                         if (!connected.isCompleted) connected.complete(true)
                         // Bond first if needed: encrypted chars will not
                         // accept the CCCD write until the link is encrypted.
-                        if (device.bondState == BluetoothDevice.BOND_NONE) {
+                        if (needsBond(device) && device.bondState == BluetoothDevice.BOND_NONE) {
                             device.createBond()
                         }
                         g.requestMtu(185)
@@ -198,7 +203,9 @@ class PadClient(private val ctx: Context) {
         }
 
         // 2. Bonding: wait for BOND_BONDED before touching encrypted chars.
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
+        // The bridge service is deliberately unencrypted, so a bridge link is
+        // used unbonded - a bond would consume one of ZMK's keyboard profiles.
+        if (needsBond(device) && device.bondState != BluetoothDevice.BOND_BONDED) {
             val bondOk = withTimeoutOrNull(30_000) {
                 while (device.bondState == BluetoothDevice.BOND_BONDING) delay(200)
                 device.bondState == BluetoothDevice.BOND_BONDED

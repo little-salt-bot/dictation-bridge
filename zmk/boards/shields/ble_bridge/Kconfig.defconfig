@@ -1,6 +1,6 @@
 if SHIELD_BLE_BRIDGE
 
 config ZMK_KEYBOARD_NAME
-    default "DictBridge"
+    default "dctkb"
 
 endif

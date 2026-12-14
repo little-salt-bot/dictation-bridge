@@ -10,3 +10,6 @@ cc -std=c11 -Wall -Wextra -Werror -I ../zmk/include \
 
 echo "== Python reference =="
 python3 test_protocol.py
+
+echo "== ASCII table against the US layout =="
+python3 test_keymap.py

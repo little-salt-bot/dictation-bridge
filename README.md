@@ -24,19 +24,21 @@ The firmware stays a plain ZMK build: everything we add is a module, so
 | Frame codec, app side (`BridgeCodec.kt`) | Written, JVM-tested |
 | App uses the tested codec for its text stream | Done |
 | Shield for nice!nano (`zmk/boards/shields/ble_bridge`) | Written, **not built or flashed yet** |
-| GATT service + typing pump on the board | Not written (next step) |
-| Keyboard link advertises `dctkb` | Done (shield conf) |
-| App link advertises `dctkb-app` | Planned: second advertising set, see Naming |
+| GATT service + typing pump on the board | Built, **not flashed or tested on hardware** |
+| Keyboard link advertises `dctkb` | Built into the same image |
+| App link advertises `dctkb-app` | Built (second advertising set), not seen on a scanner yet |
 
 The shield carries one button that types `a` over USB. That is the first thing
 to flash: it proves enumeration and the HID path before any BLE code exists.
 
 ## Next up
 
-1. GATT service + typing pump (the `0x09 STREAM` path end to end).
-2. Second advertising set so the app link shows as `dctkb-app` (see Naming).
-3. Build and flash the shield, then scan with nRF Connect and confirm both
-   names appear.
+1. Flash `dictation-bridge-m2.uf2`, scan with nRF Connect, confirm both
+   `dctkb` and `dctkb-app` show up.
+2. Install `dictation-bridge-m2.apk`, dictate, and check the text lands on the
+   computer once.
+3. Only then: shortcuts (`0x0A`) and key sequences (`0x0B`), which the app
+   already builds but the firmware does not answer yet.
 
 ## The protocol
 
@@ -116,11 +118,33 @@ runner's JDK is already correct, so no host path is stored in the repo.
 ZMK is the framework; this repo is a module and a shield on top of it.
 
 ```
-west build -p -b nice_nano//zmk -d build/bridge \
+cd <west workspace>            # the directory holding zmk/, zephyr/, modules/
+west build -p -b nice_nano//zmk -d build/bridge -s app \
   -- -DSHIELD=ble_bridge -DZMK_EXTRA_MODULES=<this repo>/zmk
 ```
 
-Flash `build/bridge/zephyr/zmk.uf2` by double-tapping reset on the nice!nano.
+`-s app` is required: the workspace root has no CMakeLists of its own. Set
+`ZEPHYR_SDK_INSTALL_DIR` if the toolchain is not in the default place. Flash
+`build/bridge/zephyr/zmk.uf2` by double-tapping reset on the nice!nano.
+
+The module needs ZMK's app headers, which ZMK keeps private to its own target,
+so `zmk/CMakeLists.txt` adds `$ZEPHYR_BASE/../app/include` and fails loudly if
+that path is not a ZMK tree.
+
+## What runs on the board
+
+`zmk/src/bridge.c`:
+
+- A manager service with a write characteristic (plain, no encryption) and a
+  notify characteristic. `BT_GATT_SERVICE_DEFINE` puts it in the section ZMK's
+  BLE init already walks, so no core change is needed.
+- A typing thread with a depth-1 queue. The ACK is the flow control, so a
+  second write during typing gets `0x04` instead of a growing queue.
+- A US-layout ASCII table (0x20-0x7E plus newline, tab, backspace), checked
+  against the layout by `tests/test_keymap.py`. Bytes outside it are skipped,
+  not guessed.
+- A second connectable advertising set carrying `dctkb-app` and the service
+  UUID, restarted on every disconnect.
 The firmware side of the link is not written yet, so today the board types
 only the test key.
 

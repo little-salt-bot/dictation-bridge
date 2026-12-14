@@ -145,6 +145,19 @@ that path is not a ZMK tree.
   not guessed.
 - A second connectable advertising set carrying `dctkb-app` and the service
   UUID, restarted on every disconnect.
+
+### Why the app name needed a Kconfig line
+
+Zephyr ships a budget of **one** advertising set (`CONFIG_BT_EXT_ADV_MAX_ADV_SET`
+and `CONFIG_BT_CTLR_ADV_SET` both default to 1). The first build advertised
+`dctkb` and nothing else, because `bt_le_ext_adv_create()` had no set left to
+give. Both have to be 2 for a keyboard set plus an app set:
+
+```
+CONFIG_BT_EXT_ADV=y
+CONFIG_BT_CTLR_ADV_SET=2
+CONFIG_BT_EXT_ADV_MAX_ADV_SET=2
+```
 The firmware side of the link is not written yet, so today the board types
 only the test key.
 

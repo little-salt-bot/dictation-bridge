@@ -64,6 +64,10 @@ Runs the C codec (the code the firmware links) and the Python reference over
 cd android && ./gradlew :app:testDebugUnitTest
 ```
 
+Gradle needs JDK 17 or newer, and this box's default is 25, which Gradle 8
+rejects. Set `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64` locally; on CI the
+runner's JDK is already correct, so no host path is stored in the repo.
+
 ## Build the firmware
 
 ZMK is the framework; this repo is a module and a shield on top of it.

@@ -330,6 +330,15 @@ private fun HandsetScreen(wavPath: String? = null) {
                         } else {
                             val ok = withContext(Dispatchers.IO) { pad.connect(device) }
                             padReady = ok
+                            if (ok) {
+                                // Proves the write + notify round trip before
+                                // anything depends on it: a PING that comes
+                                // back means the pad is listening and the ACK
+                                // path works, so a later "nothing typed" is a
+                                // typing problem, not a plumbing problem.
+                                val pong = withContext(Dispatchers.IO) { pad.ping() }
+                                android.util.Log.i("PadClient", "self test ping=$pong")
+                            }
                             padStatus = if (ok) {
                                 "Pad: ready (${device.name ?: device.address})"
                             } else {

@@ -334,13 +334,28 @@ class PadClient(private val ctx: Context) {
     // large chunk needs seconds, not milliseconds. Default covers PING.
     private suspend fun sendCmd(payload: ByteArray, timeoutMs: Long = 4000): ByteArray? =
         withTimeoutOrNull(timeoutMs) {
-            val ch = writeCh ?: return@withTimeoutOrNull null
+            val ch = writeCh ?: run {
+                Log.w(TAG, "send: no write characteristic (link down)")
+                return@withTimeoutOrNull null
+            }
             pending.value = null
             ch.value = payload
             val status: Boolean? = gatt?.writeCharacteristic(ch)
             val writeOk = status == true
-            if (!writeOk) return@withTimeoutOrNull null
-            pending.first { it != null }
+            if (!writeOk) {
+                Log.w(TAG, "send: write rejected op=${payload[0].toInt() and 0xFF} size=${payload.size}")
+                return@withTimeoutOrNull null
+            }
+            // No ACK inside the window means the pad never answered - link up
+            // but the bridge service is not listening, or the notify
+            // subscription is gone.
+            val ack = pending.first { it != null }
+            Log.i(
+                TAG,
+                "ack op=${ack!![0].toInt() and 0xFF} seq=${ack[1].toInt() and 0xFF} " +
+                    "status=${ack[2].toInt() and 0xFF}"
+            )
+            ack
         }
 
     suspend fun ping(): Boolean {

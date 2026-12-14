@@ -9,6 +9,7 @@
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
@@ -293,18 +294,18 @@ BT_GATT_SERVICE_DEFINE(
 
 static struct bt_le_ext_adv *bridge_adv;
 
+// Legacy advertising data is capped at 31 bytes, so this is flags plus the name
+// only (14 bytes). The service UUID lives in the GATT table, where it matters;
+// the app matches on the name.
 static const struct bt_data bridge_ad[] = {
     BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
     BT_DATA(BT_DATA_NAME_COMPLETE, BRIDGE_ADV_NAME, sizeof(BRIDGE_ADV_NAME) - 1),
-    BT_DATA_BYTES(BT_DATA_UUID128_ALL, BRIDGE_UUID_SERVICE),
 };
 
-// 3 bytes of flags, 2 + name, 2 + 16 for the UUID. The build fails if this
-// stops fitting: a data set that is one byte too long fails at runtime with
-// packet-too-long and the set silently never advertises.
-#define BRIDGE_AD_LEN (3 + (2 + (sizeof(BRIDGE_ADV_NAME) - 1)) + (2 + 16))
-BUILD_ASSERT(BRIDGE_AD_LEN <= CONFIG_BT_CTLR_ADV_DATA_LEN_MAX,
-             "app advertising data does not fit one set; raise CONFIG_BT_CTLR_ADV_DATA_LEN_MAX");
+// 3 bytes of flags, 2 + name. Legacy advertising data cannot exceed 31 bytes,
+// and a set that is one byte too long fails at runtime and never advertises.
+#define BRIDGE_AD_LEN (3 + (2 + (sizeof(BRIDGE_ADV_NAME) - 1)))
+BUILD_ASSERT(BRIDGE_AD_LEN <= 31, "app advertising data does not fit 31 bytes");
 
 static void start_bridge_adv(void) {
     if (bridge_adv == NULL) {
@@ -364,7 +365,39 @@ static void bridge_init(void) {
         waited += 100;
     }
 
-    int err = bt_le_ext_adv_create(BT_LE_EXT_ADV_CONN, &bridge_adv_cb, &bridge_adv);
+    // The app link gets its own Bluetooth identity, so it has its own address.
+    // Two sets sharing one address is what made the phone see one name and try
+    // to pair the other one as a keyboard.
+    uint8_t dev_id[8] = {0};
+    ssize_t id_len = hwinfo_get_device_id(dev_id, sizeof(dev_id));
+    if (id_len < 6) {
+        LOG_WRN("no hardware id (%d); the app address will not be unique", (int)id_len);
+        memset(dev_id, 0xA7, sizeof(dev_id));
+    }
+    bt_addr_le_t app_addr = {.type = BT_ADDR_LE_RANDOM};
+    for (int i = 0; i < 6; i++) {
+        app_addr.a.val[i] = dev_id[i];
+    }
+    app_addr.a.val[5] |= 0xC0; // static random address
+
+    int app_id = bt_id_create(&app_addr, NULL);
+    if (app_id < 0) {
+        LOG_ERR("cannot create the app identity (err %d)", app_id);
+        SELFTEST("BRIDGE E%d ID", app_id);
+        return;
+    }
+
+    // Legacy connectable advertising on that identity. Extended advertising
+    // was the wrong tool here: the controller accepted the set and never put it
+    // on the air.
+    struct bt_le_adv_param param = {
+        .id = (uint8_t)app_id,
+        .options = BT_LE_ADV_OPT_CONN,
+        .interval_min = BT_GAP_ADV_FAST_INT_MIN_2,
+        .interval_max = BT_GAP_ADV_FAST_INT_MAX_2,
+    };
+
+    int err = bt_le_ext_adv_create(&param, &bridge_adv_cb, &bridge_adv);
     if (err) {
         LOG_ERR("cannot create the app advertising set (err %d)", err);
         SELFTEST("BRIDGE E%d CREATE", err);

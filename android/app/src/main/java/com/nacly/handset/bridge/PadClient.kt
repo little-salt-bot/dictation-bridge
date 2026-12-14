@@ -50,6 +50,23 @@ data class ScanHit(val device: BluetoothDevice, val rssi: Int)
 
 private const val TAG = "PadClient"
 
+// 8f1a4c50-9ab1-4e5f-8c2d-000000000001 as it appears in advertising data.
+private val SERVICE_UUID_LE = byteArrayOf(
+    0x50, 0x4C, 0x1A, 0x8F.toByte(), 0xB1.toByte(), 0x9A.toByte(), 0x5F, 0x4E,
+    0x2D, 0x8C.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+)
+
+private fun ByteArray.containsSubsequence(needle: ByteArray): Boolean {
+    if (needle.isEmpty() || needle.size > size) return false
+    outer@ for (i in 0..(size - needle.size)) {
+        for (j in needle.indices) {
+            if (this[i + j] != needle[j]) continue@outer
+        }
+        return true
+    }
+    return false
+}
+
 @SuppressLint("MissingPermission")
 class PadClient(private val ctx: Context) {
 
@@ -78,21 +95,35 @@ class PadClient(private val ctx: Context) {
         // advertisement, and a ScanFilter.setDeviceName filter matches nothing
         // here - the scan runs and every result is dropped. Filter in code on
         // the advertised name or the service UUID instead.
+        // Plain settings on purpose: this is what the system scanner uses, and
+        // the system scanner is the one that reliably sees the extended
+        // advertisement. setLegacy(false) is not a magic switch.
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .setLegacy(false)
             .build()
+        Log.i(TAG, "scan start mode=${settings.scanMode} legacy=${settings.legacy}")
         val service = ParcelUuid(UUID.fromString(Protocol.MANAGER_SERVICE))
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val record = result.scanRecord
                 val name = record?.deviceName ?: result.device.name
+                // The advertised bytes are the only reliable view of an
+                // extended advertisement: some stacks leave deviceName and
+                // serviceUuids empty for it even though the AD structures are
+                // right there.
+                val raw = record?.bytes
                 val isBridge = name?.contains(Protocol.APP_NAME, ignoreCase = true) == true ||
-                    record?.serviceUuids?.contains(service) == true
+                    record?.serviceUuids?.contains(service) == true ||
+                    (raw != null && raw.containsSubsequence(SERVICE_UUID_LE))
                 if (isBridge) {
+                    Log.i(TAG, "bridge seen ${result.device.address} name=$name")
                     trySend(ScanHit(result.device, result.rssi))
                 } else {
-                    Log.d(TAG, "skip ${result.device.address} name=$name")
+                    Log.d(
+                        TAG,
+                        "skip ${result.device.address} name=$name " +
+                            "bytes=${raw?.take(40)?.joinToString("") { "%02x".format(it) }}"
+                    )
                 }
             }
 

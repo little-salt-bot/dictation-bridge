@@ -562,7 +562,7 @@ private suspend fun pickPad(pad: PadClient): BluetoothDevice? {
     val bonded = pad.bondedPads()
     if (bonded.isNotEmpty()) return bonded.first()
     return runCatching {
-        kotlinx.coroutines.withTimeoutOrNull(12_000) {
+        kotlinx.coroutines.withTimeoutOrNull(25_000) {
             var found: BluetoothDevice? = null
             pad.scan().collect {
                 if (found == null) found = it.device

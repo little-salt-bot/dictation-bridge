@@ -139,12 +139,35 @@ class PadClient(private val ctx: Context) {
     // Bonded devices matching the pad's advertised name. A pad that is
     // already bonded + connected to this phone stops advertising, so a
     // scan can never see it - direct connect by MAC is the only path.
+    //
+    // BluetoothDevice.getName() returns null for a bond whose remote name is not
+    // cached, which is the normal state after a restart. A name filter therefore
+    // found nothing and every connect fell through to a 25 s scan for a board that
+    // was already bonded, while dumpsys still listed the bond with the name. So the
+    // candidates are all bonded devices, sorted with a name match first; connect()
+    // rejects the ones without the manager service.
     @SuppressLint("MissingPermission")
-    fun bondedPads(): List<BluetoothDevice> =
+    fun bondedCandidates(): List<BluetoothDevice> =
         adapter?.bondedDevices
-            ?.filter { it.name?.contains(Protocol.APP_NAME, ignoreCase = true) == true }
+            ?.sortedByDescending {
+                it.name?.contains(Protocol.KEYBOARD_NAME, ignoreCase = true) == true ||
+                    it.name?.contains(Protocol.APP_NAME, ignoreCase = true) == true
+            }
             ?.toList()
             ?: emptyList()
+
+    /**
+     * Direct handle for an address we connected to before.
+     *
+     * `BluetoothDevice.name` is null until the remote name is cached, and the bond
+     * table does not always have it after a restart. The name filter in [bondedPads]
+     * then fails and the app falls back to a 25 s scan for a pad that is already
+     * bonded. Remembering the address skips both.
+     */
+    @SuppressLint("MissingPermission")
+    fun deviceFor(address: String): BluetoothDevice? = runCatching {
+        adapter?.getRemoteDevice(address)
+    }.getOrNull()
 
     // True when the BT adapter exists and is on. Checked before any scan or
     // connect: with BT off, bluetoothLeScanner is null and the scan flow

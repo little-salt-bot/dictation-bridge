@@ -12,10 +12,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -27,11 +27,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,12 +59,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val SECTION_LABEL = Color(0xFF70A0AF)
+/** Rows are at least this tall, so every row is a 48 dp target even with short text. */
+private val ROW_MIN_HEIGHT = 56.dp
 
 /**
  * Settings screen. Sections and ordering follow the desktop dialog so the two
- * apps are recognisably the same program: Model, Output, Input, Replacements.
+ * apps are recognisably the same program: Model, Output, Input, Advanced,
+ * Replacements.
+ *
+ * One container per section, one row style per kind of control: the earlier
+ * version wrapped pickers in cards and left switches bare, which read as two
+ * different kinds of item under the same heading.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     settings: Settings,
@@ -70,56 +82,70 @@ fun SettingsScreen(
     // used to leave the app instead of closing the screen. Send it to onClose instead.
     BackHandler { onClose() }
 
+    var showReplacements by remember { mutableStateOf(false) }
+    if (showReplacements) {
+        ReplacementsScreen(
+            rules = settings.replacements,
+            onChange = { onChange(settings.copy(replacements = it)) },
+            onClose = { showReplacements = false },
+        )
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF101418))
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(MaterialTheme.colorScheme.background),
     ) {
         // Outside the scrolling body: the only way back must not scroll out of reach.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 4.dp),
-        ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = SECTION_LABEL)
-            }
-            Text("Settings", style = MaterialTheme.typography.headlineSmall, color = SECTION_LABEL)
-        }
+        TopAppBar(
+            title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
+            navigationIcon = {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        )
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
 
             // ---- Model ----
-            Section("Model") {
+            SettingsGroup("Model") {
                 PickerRow(
                     label = "Language",
-                    hint = "Shapes the decoder prompt. Auto-detect is desktop-only.",
+                    value = LANGUAGES[settings.language] ?: settings.language,
                     options = LANGUAGES.map { it.key to it.value },
-                    selected = settings.language,
                     onSelect = { onChange(settings.copy(language = it)) },
                 )
+                RowDivider()
                 PickerRow(
                     label = "Transcript style",
-                    hint = "Clean drops fillers like \"uh\". Verbatim keeps them.",
+                    value = if (settings.transcriptMode == TRANSCRIPT_VERBATIM) "Verbatim" else "Clean",
                     options = listOf(
                         TRANSCRIPT_CLEAN to "Clean",
                         TRANSCRIPT_VERBATIM to "Verbatim",
                     ),
-                    selected = settings.transcriptMode,
                     onSelect = { onChange(settings.copy(transcriptMode = it)) },
+                    hint = "Clean drops filler words. Verbatim keeps them.",
                 )
+                RowDivider()
                 StepperRow(
                     label = "Inference threads",
-                    hint = "Stand-in for the desktop device choice. Applies next engine load.",
+                    hint = "Applies the next time the engine loads.",
                     value = settings.threads,
                     range = 1..8,
                     onChange = { onChange(settings.copy(threads = it)) },
@@ -127,33 +153,38 @@ fun SettingsScreen(
             }
 
             // ---- Output ----
-            Section("Output") {
+            SettingsGroup("Output") {
                 PickerRow(
                     label = "Send transcript to",
-                    hint = "Stand-in for the desktop injection method.",
+                    value = when (settings.sendTarget) {
+                        SEND_CLIPBOARD -> "Clipboard"
+                        SEND_SHARE -> "Share sheet"
+                        else -> "Bluetooth pad"
+                    },
                     options = listOf(
                         SEND_PAD to "Bluetooth pad",
                         SEND_CLIPBOARD to "Clipboard",
                         SEND_SHARE to "Share sheet",
                     ),
-                    selected = settings.sendTarget,
                     onSelect = { onChange(settings.copy(sendTarget = it)) },
                 )
+                RowDivider()
                 SwitchRow(
                     label = "Append trailing space",
-                    hint = "Adds one space after the text so the next word does not run on.",
+                    hint = "One space after the text, so the next word does not run on.",
                     checked = settings.appendTrailingSpace,
                     onChange = { onChange(settings.copy(appendTrailingSpace = it)) },
                 )
+                RowDivider()
                 SwitchRow(
                     label = "Press Enter after sending",
-                    hint = "Types Enter after the text. Off: the text waits in the field " +
-                        "until Enter is pressed on the computer.",
+                    hint = "Off: the text waits in the field on the computer.",
                     checked = settings.enterAfter,
                     onChange = { onChange(settings.copy(enterAfter = it)) },
                 )
+                RowDivider()
                 SwitchRow(
-                    label = "Send automatically after each dictation",
+                    label = "Send automatically",
                     hint = "Off: the transcript waits, and a Send button appears under it.",
                     checked = settings.autoSend,
                     onChange = { onChange(settings.copy(autoSend = it)) },
@@ -161,121 +192,129 @@ fun SettingsScreen(
             }
 
             // ---- Input ----
-            Section("Input") {
+            SettingsGroup("Input") {
                 PickerRow(
                     label = "Dictation button",
-                    hint = "Hold ignores stray taps. Tap suits hands that cannot hold.",
+                    value = if (settings.pttMode == PTT_TOGGLE) "Tap to start" else "Hold to talk",
                     options = listOf(
                         PTT_HOLD to "Hold to talk, release to send",
                         PTT_TOGGLE to "Tap to start, tap again to send",
                     ),
-                    selected = settings.pttMode,
                     onSelect = { onChange(settings.copy(pttMode = it)) },
+                    hint = "Hold ignores stray taps. Tap suits hands that cannot hold.",
+                )
+            }
+
+            // ---- Advanced ----
+            SettingsGroup("Advanced") {
+                SwitchRow(
+                    label = "Show transcription timing",
+                    hint = "Adds the encoder and decoder timings under the transcript.",
+                    checked = settings.showTiming,
+                    onChange = { onChange(settings.copy(showTiming = it)) },
                 )
             }
 
             // ---- Replacements ----
-            Section("Replacements") {
-                Text(
-                    "Applied to the transcript before it is sent. \\n makes a new line. " +
-                        "Regex rows match as patterns instead of literal text.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF9AA5AD),
+            SettingsGroup("Text") {
+                NavigationRow(
+                    label = "Replacements",
+                    value = "${settings.replacements.size} rule" +
+                        if (settings.replacements.size == 1) "" else "s",
+                    onClick = { showReplacements = true },
                 )
-                ReplacementsTable(
-                    rules = settings.replacements,
-                    onRuleChange = { index, updated ->
-                        val list = settings.replacements.toMutableList()
-                        list[index] = updated
-                        onChange(settings.copy(replacements = list))
-                    },
-                    onDelete = { index ->
-                        val list = settings.replacements.toMutableList()
-                        list.removeAt(index)
-                        onChange(settings.copy(replacements = list))
-                    },
-                )
-                OutlinedButton(
-                    onClick = {
-                        onChange(
-                            settings.copy(
-                                replacements = settings.replacements + ReplacementRule(source = "", replacement = "")
-                            )
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add rule")
-                }
-                TextButton(onClick = {
-                    onChange(settings.copy(replacements = defaultReplacementRules()))
-                }) { Text("Restore the three starter rules") }
             }
 
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A3238)))
-            Text(
-                "Not on the phone: model choice, CUDA/MPS device, global hotkeys, overlay " +
-                    "opacity, microphone name, IPC port, and the chat-model cleanup pass.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFA9B4BC),
-            )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = SECTION_LABEL)
-        content()
+private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column { content() }
+        }
     }
 }
 
 @Composable
+private fun RowDivider() {
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+        modifier = Modifier.padding(start = 16.dp),
+    )
+}
+
+/**
+ * A setting that opens a menu. The whole row is the target, the value sits under
+ * the label, and a chevron says the row goes somewhere. The old version repeated
+ * the word `change` on every row, which named the mechanic instead of the setting.
+ */
+@Composable
 private fun PickerRow(
     label: String,
-    hint: String? = null,
+    value: String,
     options: List<Pair<String, String>>,
-    selected: String,
     onSelect: (String) -> Unit,
+    hint: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
-    val current = options.firstOrNull { it.first == selected }?.second ?: selected
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF161C21)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { open = true },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(label, style = MaterialTheme.typography.bodyMedium)
-                        Text(current, style = MaterialTheme.typography.bodySmall, color = SECTION_LABEL)
-                    }
-                    Text("change", style = MaterialTheme.typography.labelSmall, color = SECTION_LABEL)
-                }
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    options.forEach { (value, text) ->
-                        DropdownMenuItem(
-                            text = { Text(text) },
-                            onClick = {
-                                onSelect(value)
-                                open = false
-                            },
-                        )
-                    }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { open = true }
+                .heightIn(min = ROW_MIN_HEIGHT)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    value,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                hint?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            hint?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFA9B4BC))
+            Icon(
+                Icons.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (key, text) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        onSelect(key)
+                        open = false
+                    },
+                    trailingIcon = {
+                        if (text == value) {
+                            Icon(Icons.Filled.Check, contentDescription = null)
+                        }
+                    },
+                )
             }
         }
     }
@@ -284,173 +323,251 @@ private fun PickerRow(
 @Composable
 private fun SwitchRow(
     label: String,
-    hint: String? = null,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
+    hint: String? = null,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            // One target for the whole row: the label is part of the control, so a
+            // finger that lands on the words still toggles the setting.
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = ROW_MIN_HEIGHT)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(label, style = MaterialTheme.typography.bodyLarge)
             hint?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFA9B4BC))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Spacer(Modifier.width(12.dp))
+        // null callback: the row owns the gesture, so TalkBack sees one switch, not two.
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
 @Composable
 private fun StepperRow(
     label: String,
-    hint: String? = null,
     value: Int,
     range: IntRange,
     onChange: (Int) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                hint ?: "",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFA9B4BC),
-            )
-        }
-        OutlinedButton(onClick = { onChange((value - 1).coerceIn(range)) }) { Text("-") }
-        Text("$value", fontFamily = FontFamily.Monospace)
-        OutlinedButton(onClick = { onChange((value + 1).coerceIn(range)) }) { Text("+") }
-    }
-}
-
-/** Width of every icon column; the two text columns share what is left. */
-private val ICON_CELL = 36.dp
-
-/**
- * Replacements as a table, matching the desktop dialog's columns.
- *
- * The desktop shows six columns because it has a mouse and a wide window. A phone has
- * neither, so the three flags (Case, Whole Word, Regex) sit behind one menu in their own
- * cell instead of taking three columns. Same fields, same order, same defaults.
- */
-@Composable
-private fun ReplacementsTable(
-    rules: List<ReplacementRule>,
-    onRuleChange: (Int, ReplacementRule) -> Unit,
-    onDelete: (Int) -> Unit,
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF161C21)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF1D2429))
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HeaderCell("On", Modifier.width(ICON_CELL))
-            HeaderCell("Spoken", Modifier.weight(1f))
-            HeaderCell("Replace With", Modifier.weight(1f))
-            HeaderCell("Flags", Modifier.width(ICON_CELL))
-            Spacer(Modifier.width(ICON_CELL))
-        }
-        if (rules.isEmpty()) {
-            Text(
-                "No rules. Every transcript passes through unchanged.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFAEB9C1),
-                modifier = Modifier.padding(12.dp),
-            )
-        }
-        rules.forEachIndexed { index, rule ->
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF232B31)))
-            RuleRow(
-                rule = rule,
-                shaded = index % 2 == 1,
-                onChange = { onRuleChange(index, it) },
-                onDelete = { onDelete(index) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun RuleRow(
-    rule: ReplacementRule,
-    shaded: Boolean,
-    onChange: (ReplacementRule) -> Unit,
-    onDelete: () -> Unit,
+    hint: String? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (shaded) Color(0xFF1A2127) else Color.Transparent)
-            .padding(horizontal = 6.dp),
+            .heightIn(min = ROW_MIN_HEIGHT)
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(ICON_CELL), contentAlignment = Alignment.Center) {
-            TinyCheck(rule.enabled) { onChange(rule.copy(enabled = it)) }
-        }
-        TableCell(
-            value = rule.source,
-            placeholder = "spoken text",
-            modifier = Modifier.weight(1f),
-            onValueChange = { onChange(rule.copy(source = it)) },
-        )
-        Spacer(Modifier.width(4.dp))
-        TableCell(
-            value = rule.replacement,
-            placeholder = "empty",
-            modifier = Modifier.weight(1f),
-            onValueChange = { onChange(rule.copy(replacement = it)) },
-        )
-        Box(Modifier.width(ICON_CELL), contentAlignment = Alignment.Center) {
-            FlagsMenu(rule, onChange)
-        }
-        Box(Modifier.width(ICON_CELL), contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clickable(onClick = onDelete),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.Close,
-                    "Delete rule",
-                    tint = Color(0xFFAEB9C1),
-                    modifier = Modifier.size(16.dp),
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            hint?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+        // 48 dp targets, so the two ends of the stepper are as easy to hit as the
+        // rest of the screen; the old outline buttons were text-sized.
+        IconButton(
+            onClick = { onChange((value - 1).coerceIn(range)) },
+            enabled = value > range.first,
+        ) {
+            Text("−", style = MaterialTheme.typography.titleLarge)
+        }
+        Text(
+            "$value",
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.width(24.dp),
+        )
+        IconButton(
+            onClick = { onChange((value + 1).coerceIn(range)) },
+            enabled = value < range.last,
+        ) {
+            Text("+", style = MaterialTheme.typography.titleLarge)
         }
     }
 }
 
 @Composable
-private fun HeaderCell(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        modifier = modifier,
-        style = MaterialTheme.typography.labelSmall,
-        color = Color(0xFF8C979F),
-        maxLines = 1,
-    )
+private fun NavigationRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = ROW_MIN_HEIGHT)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            Icons.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Replacements, on their own page.
+ *
+ * The editor used to sit at the bottom of Settings as a four-column table: on a
+ * 411 dp screen that left about 90 dp per text column and 32 dp targets. One
+ * card per rule, stacked fields, and every control at 48 dp reads the same data
+ * without squinting.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReplacementsScreen(
+    rules: List<ReplacementRule>,
+    onChange: (List<ReplacementRule>) -> Unit,
+    onClose: () -> Unit,
+) {
+    BackHandler { onClose() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding(),
+    ) {
+        TopAppBar(
+            title = { Text("Replacements", style = MaterialTheme.typography.titleLarge) },
+            navigationIcon = {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+            ),
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "Applied to the transcript before it is sent. \\n makes a new line. " +
+                    "Regex rows match as patterns instead of literal text.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (rules.isEmpty()) {
+                Text(
+                    "No rules. Every transcript passes through unchanged.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            rules.forEachIndexed { index, rule ->
+                RuleCard(
+                    rule = rule,
+                    onChange = { updated ->
+                        val list = rules.toMutableList()
+                        list[index] = updated
+                        onChange(list)
+                    },
+                    onDelete = {
+                        val list = rules.toMutableList()
+                        list.removeAt(index)
+                        onChange(list)
+                    },
+                )
+            }
+
+            OutlinedButton(
+                onClick = { onChange(rules + ReplacementRule(source = "", replacement = "")) },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Add rule")
+            }
+            TextButton(onClick = { onChange(defaultReplacementRules()) }) {
+                Text("Restore the starter rules")
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun RuleCard(
+    rule: ReplacementRule,
+    onChange: (ReplacementRule) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TinyCheck(rule.enabled) { onChange(rule.copy(enabled = it)) }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (rule.enabled) "Enabled" else "Off",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                FlagsMenu(rule, onChange)
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Delete rule",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Field(
+                label = "Spoken",
+                value = rule.source,
+                placeholder = "spoken text",
+                onChange = { onChange(rule.copy(source = it)) },
+            )
+            Field(
+                label = "Replace with",
+                value = rule.replacement,
+                placeholder = "empty",
+                onChange = { onChange(rule.copy(replacement = it)) },
+            )
+        }
+    }
 }
 
 /**
  * One editable cell.
- *
- * A plain BasicTextField with an underline, not an OutlinedTextField: the header row
- * already names the column, so a floating label would repeat it on every row and add
- * 56dp of height per cell.
  *
  * Newlines are shown as the two characters the hint tells people to type. The starter
  * rules store a real newline, and a real newline in a single-line cell draws as nothing,
@@ -458,59 +575,87 @@ private fun HeaderCell(text: String, modifier: Modifier = Modifier) {
  * and the engine turns "\n" into a newline when the rule runs.
  */
 @Composable
-private fun TableCell(
+private fun Field(
+    label: String,
     value: String,
     placeholder: String,
-    modifier: Modifier = Modifier,
-    onValueChange: (String) -> Unit,
+    onChange: (String) -> Unit,
 ) {
-    val style = TextStyle(color = Color(0xFFE6EDF3), fontSize = 12.sp)
+    val colors = MaterialTheme.colorScheme
+    val style = TextStyle(color = colors.onSurface, fontSize = 15.sp)
     val shown = value.replace("\n", "\\n").replace("\t", "\\t")
-    BasicTextField(
-        value = shown,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = style,
-        cursorBrush = SolidColor(SECTION_LABEL),
-        modifier = modifier.padding(vertical = 9.dp),
-        decorationBox = { field ->
-            Column {
-                Box {
-                    if (shown.isEmpty()) {
-                        Text(placeholder, style = style, color = Color(0xFF4E5860), maxLines = 1)
+    Column {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(2.dp))
+        BasicTextField(
+            value = shown,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = style,
+            cursorBrush = SolidColor(colors.primary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            decorationBox = { field ->
+                Column(Modifier.heightIn(min = 48.dp)) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (shown.isEmpty()) {
+                            Text(
+                                placeholder,
+                                style = style,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        field()
                     }
-                    field()
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(colors.outlineVariant),
+                    )
                 }
-                Spacer(Modifier.height(3.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A3238)))
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 @Composable
 private fun TinyCheck(checked: Boolean, onChange: (Boolean) -> Unit) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(48.dp)
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(20.dp)
+                .size(22.dp)
                 .background(
-                    if (checked) SECTION_LABEL.copy(alpha = 0.18f) else Color.Transparent,
+                    if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                    else Color.Transparent,
                     RoundedCornerShape(4.dp),
                 )
                 .border(
                     1.dp,
-                    if (checked) SECTION_LABEL else Color(0xFF49535B),
+                    if (checked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline,
                     RoundedCornerShape(4.dp),
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (checked) Icon(Icons.Filled.Check, null, tint = SECTION_LABEL, modifier = Modifier.size(13.dp))
+            if (checked) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }
@@ -521,17 +666,15 @@ private fun FlagsMenu(rule: ReplacementRule, onChange: (ReplacementRule) -> Unit
     var open by remember { mutableStateOf(false) }
     val nonDefault = rule.caseSensitive || rule.isRegex || !rule.wholeWord
     Box {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clickable { open = true },
-            contentAlignment = Alignment.Center,
-        ) {
+        IconButton(onClick = { open = true }) {
             Icon(
                 Icons.Filled.MoreVert,
-                "Match options",
-                tint = if (nonDefault) SECTION_LABEL else Color(0xFF59636B),
-                modifier = Modifier.size(17.dp),
+                contentDescription = "Match options",
+                tint = if (nonDefault) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
         }
         // Stays open so several flags can be set in one visit; tap outside to dismiss.
@@ -546,11 +689,16 @@ private fun FlagsMenu(rule: ReplacementRule, onChange: (ReplacementRule) -> Unit
 @Composable
 private fun FlagItem(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     DropdownMenuItem(
-        text = { Text(label, style = MaterialTheme.typography.bodySmall) },
+        text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
         onClick = { onChange(!checked) },
         leadingIcon = {
             if (checked) {
-                Icon(Icons.Filled.Check, null, tint = SECTION_LABEL, modifier = Modifier.size(16.dp))
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
             } else {
                 Spacer(Modifier.size(16.dp))
             }

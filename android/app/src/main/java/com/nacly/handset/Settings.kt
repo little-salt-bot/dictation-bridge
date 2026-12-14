@@ -87,6 +87,11 @@ data class Settings(
     // Input
     val pttMode: String = PTT_HOLD,
 
+    // Advanced
+    // Off by default: the timing block is diagnostic output and used to sit under the
+    // transcript as a second card, which made the two compete for attention.
+    val showTiming: Boolean = false,
+
     // Real-time text replacement overrides
     val replacements: List<ReplacementRule> = defaultReplacementRules(),
 ) {
@@ -123,6 +128,7 @@ data class Settings(
         put("enter_after", enterAfter)
         put("auto_send", autoSend)
         put("ptt_mode", pttMode)
+        put("show_timing", showTiming)
         put("replacements", JSONArray().apply {
             replacements.forEach { rule ->
                 put(JSONObject().apply {
@@ -170,6 +176,7 @@ data class Settings(
                 enterAfter = raw.optBoolean("enter_after", false),
                 autoSend = raw.optBoolean("auto_send", true),
                 pttMode = raw.optString("ptt_mode", PTT_HOLD),
+                showTiming = raw.optBoolean("show_timing", false),
                 replacements = rules,
             ).validated()
         }

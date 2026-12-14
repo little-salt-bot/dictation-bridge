@@ -347,7 +347,7 @@ class PadClient(private val ctx: Context) {
             payload[2 + 2 * i] = m
             payload[3 + 2 * i] = k
         }
-        // Worst case ~60 pairs x ~76ms = ~4.5s; give 10s before giving up.
+        // Worst case 30 pairs x ~76ms = ~2.3s; give 10s before giving up.
         val r = sendCmd(payload, timeoutMs = 10_000)
         return r != null && r.size >= 3 &&
             r[0] == Protocol.OP_SHORTCUT &&
@@ -361,14 +361,15 @@ class PadClient(private val ctx: Context) {
     // lands exactly once. Same flow control as sendShortcut.
     suspend fun sendSeq(events: List<KeyEvent>): Boolean {
         if (events.isEmpty() || events.size > Protocol.SEQ_MAX_EVENTS) return false
-        // Worst frame: 60 key events x 5 bytes = 302 > header budget, so
-        // the pad chunks count only key events; waits are 3 bytes. Cap at
-        // 240 data bytes like STREAM and refuse oversized macros here.
+        // OP_SEQ is one write, so the whole frame must fit the same 62-byte
+        // budget as a STREAM chunk: 2 header bytes plus 4 per key event or 3
+        // per WAIT. Refuse oversized macros here rather than let the stack
+        // reject the write.
         var bytes = 0
         for (e in events) {
             bytes += if (e.type == KeyEvent.Kind.WAIT) 3 else 4
         }
-        if (bytes > Protocol.CHUNK_MAX) return false
+        if (bytes + 2 > Protocol.CHUNK_MAX) return false
         val payload = ByteArray(2 + bytes)
         payload[0] = Protocol.OP_SEQ
         payload[1] = events.size.toByte()
@@ -427,7 +428,7 @@ class PadClient(private val ctx: Context) {
             for ((seq, chunk) in chunks.withIndex()) {
                 val payload = BridgeCodec.streamFrame(seq, chunk)
                 // The ACK notify fires AFTER the pad typed this chunk.
-                // 240 chars x 16ms typing = ~4s; give 15s before giving up.
+                // 62 chars x 16ms typing = ~1s; give 15s before giving up.
                 val r = sendCmd(payload, timeoutMs = 15_000)
                 val ok = BridgeCodec.isAckOk(r, seq)
                 if (!ok) return -1

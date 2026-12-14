@@ -16,9 +16,10 @@
 #define BRIDGE_STATUS_BUSY 0x04
 #define BRIDGE_STATUS_UNKNOWN 0xFF
 
-// Largest payload one frame carries. The firmware MTU is raised to 247 in the
-// shield config so this fits one ATT write (3 byte header + 240 data).
-#define BRIDGE_CHUNK_MAX 240
+// Largest payload one frame carries. ZMK keeps its default ATT MTU of 65, and
+// one ATT write carries MTU-3 data bytes, so a 3 byte header plus 62 data bytes
+// is exactly one write. Keep in step with Protocol.CHUNK_MAX in the app.
+#define BRIDGE_CHUNK_MAX 62
 
 struct bridge_stream_frame {
     uint8_t seq;

@@ -62,7 +62,7 @@ Use as a liveness check after reconnect.
 Request: `09 [seq u8] [dataLen u8] [data bytes UTF-8]`
 Response: `09 [seq] [status]`
 
-- The app splits the text into chunks of at most 240 bytes. Split on
+- The app splits the text into chunks of at most 62 bytes. Split on
   UTF-8 character boundaries - never send a partial character.
 - `seq` starts at 0 and increments per chunk (wraps at 255; a wrap is
   impossible in practice - a stream that long would take minutes).
@@ -89,6 +89,7 @@ Request: `0A [n u8] [mod u8] [key u8] ...` - n pairs, each pair one report.
 Response: `0A [seq u8=00] [status u8]` - fires AFTER execution, same
 ACK-is-the-flow-control pattern as STREAM.
 
+- `n <= 30`: a SHORTCUT is one write, and 2 header + 2 per pair must fit 62 bytes.
 - `mod` is the HID modifier bitmask: bit0 LeftCtrl, bit1 LeftShift,
   bit2 LeftAlt, bit3 LeftGUI (Cmd/Win), bit4 RightCtrl, bit5 RightShift,
   bit6 RightAlt, bit7 RightGUI. Or them together for combos.
@@ -119,7 +120,9 @@ Response: `0B [00] [status]` after the WHOLE sequence (same flow control).
 - State is cumulative: mods pressed in one event stay held until their
   UP. Screenshot chord = DOWN(Cmd+Ctrl+Shift mods, no usage), TAP(4),
   UP(same mods) - the 4 fires while all three mods are held.
-- n <= 60, frame data <= 240 bytes. UP for an unheld usage is a no-op.
+- The frame is one write, so it must fit 62 bytes: 2 header bytes plus 4 per
+  key event or 3 per WAIT. `sendSeq` refuses a sequence that overflows.
+- UP for an unheld usage is a no-op.
 - On send failure mid-sequence the pad clears ALL held state first, so
   the computer never inherits a stuck modifier.
 - Status: 0x00 executed, 0x01 bad frame, 0x04 HID gone / send failed,
@@ -134,9 +137,9 @@ The app should warn the user to click into the password field first.
 This firmware side is a ZMK module (`zmk/`), not the ESP32 pad. Two things
 differ from the original, both because ZMK owns the BLE stack:
 
-- **Chunk size still 240.** ZMK's default ATT MTU is 65, which allows 62-byte
-  writes. `ble_bridge.conf` raises `CONFIG_BT_L2CAP_TX_MTU` to 247 and the ACL
-  buffers to 251, so a 240-byte STREAM frame fits one write.
+- **Chunk size is 62.** ZMK's default ATT MTU is 65, and one ATT write carries
+  62 data bytes. The app chunks to 62, so no MTU override is needed and the
+  shield config stays at ZMK's defaults.
 - **Pairing is simpler and weaker.** ZMK refuses pairing once five profiles are
   taken and writes a new bond into the active profile, so a bonded phone would
   occupy a keyboard pairing. Until the security decision lands, the manager

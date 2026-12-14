@@ -19,17 +19,21 @@ object Protocol {
     const val STATUS_BUSY: Byte = 0x04
     const val STATUS_UNKNOWN: Byte = 0xFF.toByte()
 
-    // Max data bytes per STREAM chunk. Firmware MTU is 255; leave room
-    // for the 3-byte header inside one write.
-    const val CHUNK_MAX = 240
+    // Max data bytes per STREAM chunk. ZMK's default ATT MTU is 65, and an
+    // ATT write carries MTU-3 data bytes, so one write holds the 3-byte frame
+    // header plus 62 data bytes. Do not raise this without raising the
+    // firmware MTU too.
+    const val CHUNK_MAX = 62
 
-    // Max (modifier, key) pairs per SHORTCUT frame (firmware caps at 60).
-    const val SHORTCUT_MAX_PAIRS = 60
+    // Max (modifier, key) pairs per SHORTCUT frame. A SHORTCUT is one write, so
+    // it must fit the same 62 bytes: 2 header + 2 per pair leaves 30 pairs.
+    const val SHORTCUT_MAX_PAIRS = 30
 
     // OP_SEQ frame: [0x0B][n][events...]; each event 4 or 5 bytes:
     //   kind 0x01 DOWN | 0x02 UP | 0x03 TAP: [kind][mod][usage][waitMs]
     //   kind 0x04 WAIT: [kind][msLo][msHi]  (uint16, 1-5000ms)
-    // 60 events covers any sane macro; firmware rejects more.
+    // Absolute cap on events per OP_SEQ frame; the frame must also fit one
+    // 62-byte write, which sendSeq checks with the real byte count.
     const val SEQ_MAX_EVENTS = 60
     const val SEQ_EVENT_DOWN: Byte = 0x01
     const val SEQ_EVENT_UP: Byte = 0x02

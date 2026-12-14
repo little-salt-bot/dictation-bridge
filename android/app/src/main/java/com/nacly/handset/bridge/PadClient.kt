@@ -377,9 +377,10 @@ class PadClient(private val ctx: Context) {
     // Type plain text on the computer - the same chunked STREAM op the
     // vault tap uses, wrapped so deck macros can interleave text with
     // shortcuts. Returns true when every chunk ACKed.
-    suspend fun sendTypeText(text: String): Boolean {
-        if (text.isEmpty()) return true
-        return streamSecret(text.toCharArray()) { _, _ -> } >= 0
+    // Returns the number of chunks the pad typed, or -1 when a chunk failed.
+    suspend fun sendTypeText(text: String): Int {
+        if (text.isEmpty()) return 0
+        return streamSecret(text.toCharArray()) { _, _ -> }
     }
 
     // Press one shortcut sequence: pairs of (modifier mask, HID usage).

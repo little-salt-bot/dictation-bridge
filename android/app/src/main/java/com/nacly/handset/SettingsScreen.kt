@@ -147,6 +147,7 @@ fun SettingsScreen(
                 )
                 SwitchRow(
                     label = "Send automatically after each dictation",
+                    hint = "Off: the transcript waits, and a Send button appears under it.",
                     checked = settings.autoSend,
                     onChange = { onChange(settings.copy(autoSend = it)) },
                 )

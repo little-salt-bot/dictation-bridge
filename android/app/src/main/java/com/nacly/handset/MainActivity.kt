@@ -167,6 +167,9 @@ private fun HandsetScreen(wavPath: String? = null) {
     var padStatus by remember { mutableStateOf("") }
     var padReady by remember { mutableStateOf(false) }
     var padBusy by remember { mutableStateOf(false) }
+    // Has the current transcript left the phone yet? Drives the Send button in
+    // approval mode, and resets on every new transcription.
+    var sent by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(Settings.load(context)) }
     var showSettings by remember { mutableStateOf(false) }
 
@@ -184,8 +187,32 @@ private fun HandsetScreen(wavPath: String? = null) {
     fun sendToPad(text: String) {
         if (text.isBlank()) return
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { pad.sendTypeText(text) }
-            padStatus = if (ok) "Pad: sent" else "Pad: send failed"
+            // Stopping the recording does not wait for the link. The pad may be
+            // disconnected, still connecting, or dropped since the last send -
+            // so a failed write is a reason to bring the link up and try once
+            // more, not a reason to throw the transcript away. Without this the
+            // text was lost whenever the connect was slower than the
+            // transcription, which is exactly what 'I cannot send' looked like.
+            var chunks = withContext(Dispatchers.IO) { pad.sendTypeText(text) }
+            if (chunks < 0) {
+                padBusy = true
+                val device = withContext(Dispatchers.IO) { pickPad(pad) }
+                if (device != null && withContext(Dispatchers.IO) { pad.connect(device) }) {
+                    padReady = true
+                    chunks = withContext(Dispatchers.IO) { pad.sendTypeText(text) }
+                }
+                padBusy = false
+            }
+            if (chunks >= 0) {
+                sent = true
+                padStatus = "Sent to computer (${chunks} chunk${if (chunks == 1) "" else "s"})"
+            } else {
+                // Leave the transcript unsent so the Send button stays visible
+                // and the user can retry without dictating again.
+                sent = false
+                padReady = false
+                padStatus = "Not sent - tap Send to computer to retry"
+            }
         }
     }
 
@@ -204,6 +231,7 @@ private fun HandsetScreen(wavPath: String? = null) {
                 val clip = context.getSystemService(ClipboardManager::class.java)
                 clip?.setPrimaryClip(ClipData.newPlainText("Dictation", out))
                 padStatus = "Copied to clipboard"
+                sent = true
             }
             SEND_SHARE -> {
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -212,6 +240,7 @@ private fun HandsetScreen(wavPath: String? = null) {
                 }
                 context.startActivity(Intent.createChooser(send, "Send dictation"))
                 padStatus = "Share sheet opened"
+                sent = true
             }
             else -> sendToPad(out)
         }
@@ -252,6 +281,10 @@ private fun HandsetScreen(wavPath: String? = null) {
                 transcript = it.text
                 result = it
                 status = "Done"
+                sent = false
+                // Auto-send is the default: stop talking and the text is
+                // already on the computer. With it off, the Send button
+                // appears under the transcript instead.
                 if (settings.autoSend) deliver(it.text)
             }.onFailure {
                 status = "Transcription failed: ${it.message}"
@@ -307,6 +340,7 @@ private fun HandsetScreen(wavPath: String? = null) {
                     "audioMs=${it.audioMs} rtf=${"%.3f".format(it.realtimeFactor)} text=${it.text}",
             )
             // Same delivery step the microphone path uses, so the hook proves the whole pipe.
+            sent = false
             if (settings.autoSend) deliver(it.text)
         }.onFailure {
             status = "File transcribe failed: ${it.message}"
@@ -428,6 +462,15 @@ private fun HandsetScreen(wavPath: String? = null) {
                         style = MaterialTheme.typography.bodyLarge,
                     )
                 }
+            }
+            // The button is the safety net: it appears when auto-send is off,
+            // and also when an automatic send failed, so a transcript is never
+            // stranded with no way to get it onto the computer.
+            if (!sent) {
+                Button(
+                    onClick = { deliver(transcript) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Send to computer") }
             }
         }
 

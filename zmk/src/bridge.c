@@ -544,11 +544,36 @@ static void bridge_init(void) {
     app_addr.a.val[0] ^= 0xFF;
     app_addr.a.val[5] |= 0xC0; // static random address
 
-    int app_id = bt_id_create(&app_addr, NULL);
-    if (app_id < 0) {
-        LOG_ERR("cannot create the app identity (err %d)", app_id);
-        SELFTEST("BRIDGE E%d ID", app_id);
-        return;
+    // The identity table survives reboots - Bluetooth stores identities in
+    // settings. On every boot after the first, bt_id_create() therefore answers
+    // -ENOMEM because both slots (CONFIG_BT_ID_MAX=2) are already taken, which
+    // is the self-test line BRIDGE E-12 ID and leaves the board with no app
+    // advertising set at all. Recover the stored identities first, reuse slot 1
+    // for the app link, and only create when the table has room.
+    bt_addr_le_t ids[CONFIG_BT_ID_MAX];
+    size_t id_count = CONFIG_BT_ID_MAX;
+    bt_id_get(ids, &id_count);
+    LOG_INF("%u stored identities", (unsigned)id_count);
+
+    int app_id;
+    if (id_count > 1) {
+        app_id = 1;
+        if (!bt_addr_le_eq(&ids[1], &app_addr)) {
+            // A previous build derived a different address for this slot.
+            int err = bt_id_reset((uint8_t)app_id, &app_addr, NULL);
+            if (err < 0) {
+                LOG_ERR("cannot repoint the app identity (err %d)", err);
+                SELFTEST("BRIDGE E%d RESET", err);
+                return;
+            }
+        }
+    } else {
+        app_id = bt_id_create(&app_addr, NULL);
+        if (app_id < 0) {
+            LOG_ERR("cannot create the app identity (err %d)", app_id);
+            SELFTEST("BRIDGE E%d ID", app_id);
+            return;
+        }
     }
 
     // Legacy connectable advertising on that identity. Extended advertising

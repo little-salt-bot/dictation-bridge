@@ -259,6 +259,13 @@ static const struct bt_data bridge_ad[] = {
     BT_DATA_BYTES(BT_DATA_UUID128_ALL, BRIDGE_UUID_SERVICE),
 };
 
+// 3 bytes of flags, 2 + name, 2 + 16 for the UUID. The build fails if this
+// stops fitting: a data set that is one byte too long fails at runtime with
+// packet-too-long and the set silently never advertises.
+#define BRIDGE_AD_LEN (3 + (2 + (sizeof(BRIDGE_ADV_NAME) - 1)) + (2 + 16))
+BUILD_ASSERT(BRIDGE_AD_LEN <= CONFIG_BT_CTLR_ADV_DATA_LEN_MAX,
+             "app advertising data does not fit one set; raise CONFIG_BT_CTLR_ADV_DATA_LEN_MAX");
+
 static void start_bridge_adv(void) {
     int err = bt_le_ext_adv_start(bridge_adv, BT_LE_EXT_ADV_START_DEFAULT);
     if (err == -EALREADY) {

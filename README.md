@@ -157,7 +157,14 @@ give. Both have to be 2 for a keyboard set plus an app set:
 CONFIG_BT_EXT_ADV=y
 CONFIG_BT_CTLR_ADV_SET=2
 CONFIG_BT_EXT_ADV_MAX_ADV_SET=2
+CONFIG_BT_CTLR_ADV_DATA_LEN_MAX=191
 ```
+
+The last one is the second trap. The controller also caps the data per set, at 31
+bytes by default, and flags + name + service UUID is 32. Exceeding the cap fails
+at runtime with packet-too-long, so the set exists but never advertises. The
+module now has a `BUILD_ASSERT` on the length, so the next change that grows the
+data fails the build instead of the radio.
 The firmware side of the link is not written yet, so today the board types
 only the test key.
 

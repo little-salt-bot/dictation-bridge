@@ -19,11 +19,12 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
+import android.util.Log
+import android.os.ParcelUuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -46,6 +47,8 @@ sealed interface PadState {
 }
 
 data class ScanHit(val device: BluetoothDevice, val rssi: Int)
+
+private const val TAG = "PadClient"
 
 @SuppressLint("MissingPermission")
 class PadClient(private val ctx: Context) {
@@ -71,18 +74,34 @@ class PadClient(private val ctx: Context) {
             close()
             return@callbackFlow
         }
-        val filter = ScanFilter.Builder()
-            .setDeviceName(Protocol.APP_NAME)
-            .build()
+        // No hardware scan filter on purpose. The app link is an extended
+        // advertisement, and a ScanFilter.setDeviceName filter matches nothing
+        // here - the scan runs and every result is dropped. Filter in code on
+        // the advertised name or the service UUID instead.
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setLegacy(false)
             .build()
+        val service = ParcelUuid(UUID.fromString(Protocol.MANAGER_SERVICE))
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                trySend(ScanHit(result.device, result.rssi))
+                val record = result.scanRecord
+                val name = record?.deviceName ?: result.device.name
+                val isBridge = name?.contains(Protocol.APP_NAME, ignoreCase = true) == true ||
+                    record?.serviceUuids?.contains(service) == true
+                if (isBridge) {
+                    trySend(ScanHit(result.device, result.rssi))
+                } else {
+                    Log.d(TAG, "skip ${result.device.address} name=$name")
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                Log.w(TAG, "scan failed $errorCode")
+                close()
             }
         }
-        scanner.startScan(listOf(filter), settings, cb)
+        scanner.startScan(null, settings, cb)
         awaitClose { scanner.stopScan(cb) }
     }
 

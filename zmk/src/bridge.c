@@ -320,7 +320,6 @@ static void start_bridge_adv(void) {
         return;
     }
     LOG_INF("advertising as %s", BRIDGE_ADV_NAME);
-    SELFTEST("BRIDGE OK %s", BRIDGE_ADV_NAME);
 }
 
 static void adv_connected(struct bt_le_ext_adv *adv, struct bt_le_ext_adv_connected_info *info) {
@@ -389,3 +388,40 @@ static void bridge_init_thread(void *a, void *b, void *c) {
 
 K_THREAD_DEFINE(bridge_init_tid, 2048, bridge_init_thread, NULL, NULL, NULL, K_PRIO_PREEMPT(7), 0,
                 0);
+
+// Keeps the app link advertising. Nothing tells us when something else turns a
+// connectable set off - accepting a connection does it, and so does any stop
+// request that reaches the controller - so re-arm it on a slow tick. Restarting
+// an enabled set answers -EALREADY, which is the common case.
+static void bridge_watchdog_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+
+    bool reported = false;
+    while (true) {
+        if (bridge_adv != NULL) {
+            int err = bt_le_ext_adv_start(bridge_adv, BT_LE_EXT_ADV_START_DEFAULT);
+            if (err == 0) {
+                LOG_INF("app advertising re-armed");
+                if (!reported) {
+                    SELFTEST("ADV %s", "REARMED");
+                    reported = true;
+                }
+            } else if (err != -EALREADY) {
+                LOG_WRN("app advertising re-arm failed (err %d)", err);
+                if (!reported) {
+                    SELFTEST("ADV E%d", err);
+                    reported = true;
+                }
+            } else if (!reported) {
+                SELFTEST("ADV %s", "ON");
+                reported = true;
+            }
+        }
+        k_msleep(5000);
+    }
+}
+
+K_THREAD_DEFINE(bridge_watchdog_tid, 1024, bridge_watchdog_thread, NULL, NULL, NULL, K_PRIO_PREEMPT(9),
+                0, 0);

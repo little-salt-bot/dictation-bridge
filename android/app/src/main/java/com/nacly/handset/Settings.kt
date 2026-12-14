@@ -76,6 +76,10 @@ data class Settings(
     // Output
     val sendTarget: String = SEND_PAD,
     val appendTrailingSpace: Boolean = true,
+    // Off by default: the text lands on the computer and waits there, so nothing
+    // is submitted until Enter is pressed - on the computer, or by turning this
+    // on. A physical Enter key on the device will use the same path.
+    val enterAfter: Boolean = false,
     // On by default: the main screen no longer has a manual send button, so a take has
     // to reach its target on its own or the text would sit in the card and go nowhere.
     val autoSend: Boolean = true,
@@ -116,6 +120,7 @@ data class Settings(
         put("threads", threads)
         put("send_target", sendTarget)
         put("append_trailing_space", appendTrailingSpace)
+        put("enter_after", enterAfter)
         put("auto_send", autoSend)
         put("ptt_mode", pttMode)
         put("replacements", JSONArray().apply {
@@ -162,6 +167,7 @@ data class Settings(
                 threads = raw.optInt("threads", 4),
                 sendTarget = raw.optString("send_target", SEND_PAD),
                 appendTrailingSpace = raw.optBoolean("append_trailing_space", true),
+                enterAfter = raw.optBoolean("enter_after", false),
                 autoSend = raw.optBoolean("auto_send", true),
                 pttMode = raw.optString("ptt_mode", PTT_HOLD),
                 replacements = rules,
@@ -272,6 +278,9 @@ fun outgoingText(text: String, settings: Settings): String {
     if (out.isEmpty()) return out
     // A replacement may itself end in a newline, so only add the space to a single line.
     if (settings.appendTrailingSpace && !out.endsWith("\n")) out += " "
+    // The Enter gate: type the text, then press Enter on the computer. Without
+    // this the text sits in the field until you press Enter yourself.
+    if (settings.enterAfter && !out.endsWith("\n")) out += "\n"
     return out
 }
 

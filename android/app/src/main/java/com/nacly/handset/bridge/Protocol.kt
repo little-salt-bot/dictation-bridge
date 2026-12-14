@@ -10,9 +10,17 @@ object Protocol {
 
     const val OP_PING: Byte = 0x01
     const val OP_STREAM: Byte = 0x09
-    const val OP_SHORTCUT: Byte = 0x0A
     // v3.2 key-event sequencer: cumulative hold-state key events.
     const val OP_SEQ: Byte = 0x0B
+
+    // Control channel. These read or drive the firmware instead of streaming
+    // text, so the app can ask what the keyboard is doing and press any key.
+    const val OP_STATE: Byte = 0x0C
+    const val OP_KEY: Byte = 0x0D
+    const val OP_BT: Byte = 0x0E
+
+    const val USAGE_PAGE_KEY = 0x07
+    const val USAGE_PAGE_CONSUMER = 0x0C
 
     const val STATUS_OK: Byte = 0x00
     const val STATUS_BAD_LEN: Byte = 0x01
@@ -27,9 +35,6 @@ object Protocol {
     // raise this without raising the firmware MTU first.
     const val CHUNK_MAX = 59
 
-    // Max (modifier, key) pairs per SHORTCUT frame. A SHORTCUT is one write, so
-    // it must fit the same 62 bytes: 2 header + 2 per pair leaves 30 pairs.
-    const val SHORTCUT_MAX_PAIRS = 30
 
     // OP_SEQ frame: [0x0B][n][events...]; each event 4 or 5 bytes:
     //   kind 0x01 DOWN | 0x02 UP | 0x03 TAP: [kind][mod][usage][waitMs]

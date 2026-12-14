@@ -10,6 +10,18 @@
 
 #define BRIDGE_OP_PING 0x01
 #define BRIDGE_OP_STREAM 0x09
+// Ops on the manager write characteristic. PING and STREAM only move text; the
+// rest is the control channel, so the app can ask the firmware what it is doing
+// and press arbitrary keys instead of guessing at typed characters.
+// [0x0B][n][events...]: cumulative key sequence. kind DOWN 0x01, UP 0x02,
+// TAP 0x03 (each [kind][mods][usage][waitMs]), WAIT 0x04 ([kind][msLo][msHi]).
+#define BRIDGE_OP_SEQ 0x0B
+// [0x0C] -> [0x0C][layersLo][layersHi][transport][battery]
+#define BRIDGE_OP_STATE 0x0C
+// [0x0D][mods][usagePage][usage]: one tap. Page 0x07 keyboard, 0x0C consumer.
+#define BRIDGE_OP_KEY 0x0D
+// [0x0E][profile]: select a Bluetooth profile, the BT_SEL behaviour.
+#define BRIDGE_OP_BT 0x0E
 
 #define BRIDGE_STATUS_OK 0x00
 #define BRIDGE_STATUS_BAD_LEN 0x01

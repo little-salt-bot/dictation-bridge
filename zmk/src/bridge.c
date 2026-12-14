@@ -13,9 +13,12 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
+#include <zmk/battery.h>
+#include <zmk/ble.h>
+#include <zmk/endpoints.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/keycode_state_changed.h>
-#include <zmk/endpoints.h>
+#include <zmk/keymap.h>
 #include <zmk/keys.h>
 #include <zmk/usb.h>
 
@@ -44,11 +47,15 @@ static const struct bt_uuid_128 bridge_notify_uuid = BT_UUID_INIT_128(BRIDGE_UUI
 
 // ---- One queued chunk -----------------------------------------------------
 
+// One queued unit of work: either a chunk of text to type, a key sequence, or a
+// single key tap. The queue depth stays 1 - the ACK is the flow control either
+// way - so one struct covers all three.
 struct bridge_job {
     struct bt_conn *conn;
+    uint8_t op;
     uint8_t seq;
     uint8_t len;
-    uint8_t data[BRIDGE_CHUNK_MAX];
+    uint8_t data[BRIDGE_CHUNK_MAX + 8];
 };
 
 // Depth 1 on purpose: the ACK is the flow control, so a second write while one
@@ -114,6 +121,26 @@ static bool map_control(uint8_t c, struct char_map *out) {
     }
 }
 
+// encoded = mods << 24 | usage page << 16 | usage, which is the shape
+// raise_zmk_keycode_state_changed_from_encoded() expects.
+static uint32_t encode_key(uint8_t page, uint8_t usage, uint8_t mods) {
+    return ((uint32_t)mods << 24) | ((uint32_t)page << 16) | usage;
+}
+
+static int tap_encoded(uint32_t encoded) {
+    int err = raise_zmk_keycode_state_changed_from_encoded(encoded, true, k_uptime_get());
+    if (err < 0) {
+        return err;
+    }
+    k_msleep(CONFIG_BRIDGE_TAP_MS);
+    err = raise_zmk_keycode_state_changed_from_encoded(encoded, false, k_uptime_get());
+    if (err < 0) {
+        return err;
+    }
+    k_msleep(CONFIG_BRIDGE_GAP_MS);
+    return 0;
+}
+
 static int type_char(uint8_t c) {
     struct char_map m;
     if (c < 0x20 || c > 0x7E) {
@@ -126,18 +153,66 @@ static int type_char(uint8_t c) {
         m = ascii_map[c - 0x20];
     }
 
-    uint32_t encoded = ((uint32_t)m.mods << 24) | ((uint32_t)HID_USAGE_KEY << 16) | m.usage;
+    return tap_encoded(encode_key(HID_USAGE_KEY, m.usage, m.mods));
+}
 
-    int err = raise_zmk_keycode_state_changed_from_encoded(encoded, true, k_uptime_get());
-    if (err < 0) {
-        return err;
+// ---- Control channel: key sequences ---------------------------------------
+//
+// The app sends what it wants pressed instead of hoping the text maps to it.
+// Modifiers stay held across DOWNs and are released by their UP, so a chord
+// (Ctrl+Shift+S) is one sequence and lands once.
+
+#define SEQ_DOWN 0x01
+#define SEQ_UP 0x02
+#define SEQ_TAP 0x03
+#define SEQ_WAIT 0x04
+
+static int run_seq(const uint8_t *ev, uint8_t len) {
+    uint8_t mods = 0;
+    uint8_t i = 0;
+    while (i < len) {
+        uint8_t kind = ev[i];
+        if (kind == SEQ_WAIT) {
+            if ((uint8_t)(i + 3) > len) {
+                return -EINVAL;
+            }
+            uint16_t ms = (uint16_t)ev[i + 1] | ((uint16_t)ev[i + 2] << 8);
+            i += 3;
+            k_msleep(ms);
+            continue;
+        }
+        if (kind != SEQ_DOWN && kind != SEQ_UP && kind != SEQ_TAP) {
+            return -EINVAL;
+        }
+        if ((uint8_t)(i + 4) > len) {
+            return -EINVAL;
+        }
+        uint8_t event_mods = ev[i + 1];
+        uint8_t usage = ev[i + 2];
+        uint8_t wait_ms = ev[i + 3];
+        i += 4;
+
+        uint32_t encoded = encode_key(HID_USAGE_KEY, usage, mods | event_mods);
+        if (kind == SEQ_DOWN) {
+            if (raise_zmk_keycode_state_changed_from_encoded(encoded, true, k_uptime_get()) < 0) {
+                return -EIO;
+            }
+            mods |= event_mods;
+        } else if (kind == SEQ_UP) {
+            uint32_t released = encode_key(HID_USAGE_KEY, usage, mods | event_mods);
+            if (raise_zmk_keycode_state_changed_from_encoded(released, false, k_uptime_get()) < 0) {
+                return -EIO;
+            }
+            mods &= ~event_mods;
+        } else {
+            if (tap_encoded(encoded) < 0) {
+                return -EIO;
+            }
+        }
+        if (wait_ms) {
+            k_msleep(wait_ms);
+        }
     }
-    k_msleep(CONFIG_BRIDGE_TAP_MS);
-    err = raise_zmk_keycode_state_changed_from_encoded(encoded, false, k_uptime_get());
-    if (err < 0) {
-        return err;
-    }
-    k_msleep(CONFIG_BRIDGE_GAP_MS);
     return 0;
 }
 
@@ -197,6 +272,32 @@ static void notify_status(struct bt_conn *conn, uint8_t op, uint8_t seq, uint8_t
     }
 }
 
+// Queue one job. Depth 1: a second write before the ACK is a client bug and
+// gets BUSY rather than a silent backlog.
+static bool enqueue(struct bt_conn *conn, uint8_t op, uint8_t seq, const uint8_t *data,
+                    uint8_t len) {
+    struct bridge_job job = {
+        .conn = bt_conn_ref(conn),
+        .op = op,
+        .seq = seq,
+        .len = len,
+    };
+    memcpy(job.data, data, len);
+    if (k_msgq_put(&bridge_queue, &job, K_NO_WAIT) != 0) {
+        bt_conn_unref(job.conn);
+        return false;
+    }
+    return true;
+}
+
+static uint8_t battery_level(void) {
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+    return zmk_battery_state_of_charge();
+#else
+    return 0xFF; // not measured on this build
+#endif
+}
+
 // ---- Typing thread --------------------------------------------------------
 
 static void bridge_thread(void *a, void *b, void *c) {
@@ -209,15 +310,28 @@ static void bridge_thread(void *a, void *b, void *c) {
         k_msgq_get(&bridge_queue, &job, K_FOREVER);
 
         uint8_t status = BRIDGE_STATUS_OK;
-        for (uint8_t i = 0; i < job.len; i++) {
-            if (type_char(job.data[i]) < 0) {
-                status = BRIDGE_STATUS_BUSY;
-                break;
+        switch (job.op) {
+        case BRIDGE_OP_SEQ:
+            status = run_seq(job.data, job.len) < 0 ? BRIDGE_STATUS_BAD_LEN : BRIDGE_STATUS_OK;
+            break;
+        case BRIDGE_OP_KEY:
+            if (job.len < 3 ||
+                tap_encoded(encode_key(job.data[1], job.data[2], job.data[0])) < 0) {
+                status = BRIDGE_STATUS_BAD_LEN;
             }
+            break;
+        default:
+            for (uint8_t i = 0; i < job.len; i++) {
+                if (type_char(job.data[i]) < 0) {
+                    status = BRIDGE_STATUS_BUSY;
+                    break;
+                }
+            }
+            break;
         }
-        LOG_INF("seq %u: %u bytes, status 0x%02x", job.seq, job.len, status);
+        LOG_INF("op 0x%02x seq %u: %u bytes, status 0x%02x", job.op, job.seq, job.len, status);
 
-        notify_status(job.conn, BRIDGE_OP_STREAM, job.seq, status);
+        notify_status(job.conn, job.op, job.seq, status);
         if (job.conn != NULL) {
             bt_conn_unref(job.conn);
         }
@@ -254,6 +368,58 @@ static ssize_t write_characteristic(struct bt_conn *conn, const struct bt_gatt_a
         return len;
     }
 
+    // ---- Control channel ----
+    //
+    // These read or drive the firmware itself instead of streaming characters.
+
+    if (len >= 1 && bytes[0] == BRIDGE_OP_STATE) {
+        // layers is a bitmask of active layers, transport is ZMK's own enum
+        // (0 none, 1 USB, 2 BLE), battery is 0xFF when not measured.
+        zmk_keymap_layers_state_t layers = zmk_keymap_layer_state();
+        struct zmk_endpoint_instance ep = zmk_endpoint_get_selected();
+        uint8_t reply[5] = {
+            BRIDGE_OP_STATE,
+            (uint8_t)(layers & 0xFF),
+            (uint8_t)((layers >> 8) & 0xFF),
+            (uint8_t)ep.transport,
+            battery_level(),
+        };
+        if (notify_enabled) {
+            bt_gatt_notify_uuid(conn, &bridge_notify_uuid.uuid, NULL, reply, sizeof(reply));
+        }
+        return len;
+    }
+
+    if (len >= 2 && bytes[0] == BRIDGE_OP_BT) {
+        // BT_SEL as an op: profile indices are 0..4, matching the behaviour.
+        int err = zmk_ble_prof_select(bytes[1]);
+        notify_status(conn, BRIDGE_OP_BT, bytes[1], err == 0 ? BRIDGE_STATUS_OK : BRIDGE_STATUS_UNKNOWN);
+        return len;
+    }
+
+    if (len >= 4 && bytes[0] == BRIDGE_OP_KEY) {
+        // [mods][usagePage][usage] - one tap of any HID key, including the
+        // consumer page (media keys) that typed characters cannot reach.
+        uint8_t ev[3] = {bytes[1], bytes[2], bytes[3]};
+        if (!enqueue(conn, BRIDGE_OP_KEY, 0, ev, sizeof(ev))) {
+            notify_status(conn, BRIDGE_OP_KEY, 0, BRIDGE_STATUS_BUSY);
+        }
+        return len;
+    }
+
+    if (len >= 2 && bytes[0] == BRIDGE_OP_SEQ) {
+        if (len - 1 > sizeof(((struct bridge_job *)0)->data)) {
+            notify_status(conn, BRIDGE_OP_SEQ, 0, BRIDGE_STATUS_BAD_LEN);
+            return len;
+        }
+        if (!enqueue(conn, BRIDGE_OP_SEQ, 0, bytes + 1, (uint8_t)(len - 1))) {
+            notify_status(conn, BRIDGE_OP_SEQ, 0, BRIDGE_STATUS_BUSY);
+        }
+        return len;
+    }
+
+    // ---- Text ----
+
     struct bridge_stream_frame frame;
     uint8_t status = bridge_decode_stream(bytes, len, &frame);
     if (status != BRIDGE_STATUS_OK) {
@@ -261,20 +427,11 @@ static ssize_t write_characteristic(struct bt_conn *conn, const struct bt_gatt_a
         return len;
     }
 
-    if (!zmk_usb_is_hid_ready()) {
-        notify_status(conn, BRIDGE_OP_STREAM, frame.seq, BRIDGE_STATUS_BUSY);
-        return len;
-    }
+    // No USB gate any more: ZMK routes HID to whichever endpoint is selected,
+    // so USB is not a precondition. If nothing is ready the raise fails and the
+    // job reports it.
 
-    struct bridge_job job = {
-        .conn = bt_conn_ref(conn),
-        .seq = frame.seq,
-        .len = (uint8_t)frame.data_len,
-    };
-    memcpy(job.data, frame.data, frame.data_len);
-
-    if (k_msgq_put(&bridge_queue, &job, K_NO_WAIT) != 0) {
-        bt_conn_unref(job.conn);
+    if (!enqueue(conn, BRIDGE_OP_STREAM, frame.seq, frame.data, (uint8_t)frame.data_len)) {
         notify_status(conn, BRIDGE_OP_STREAM, frame.seq, BRIDGE_STATUS_BUSY);
     }
     return len;

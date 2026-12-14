@@ -146,6 +146,13 @@ fun SettingsScreen(
                     onChange = { onChange(settings.copy(appendTrailingSpace = it)) },
                 )
                 SwitchRow(
+                    label = "Press Enter after sending",
+                    hint = "Types Enter after the text. Off: the text waits in the field " +
+                        "until Enter is pressed on the computer.",
+                    checked = settings.enterAfter,
+                    onChange = { onChange(settings.copy(enterAfter = it)) },
+                )
+                SwitchRow(
                     label = "Send automatically after each dictation",
                     hint = "Off: the transcript waits, and a Send button appears under it.",
                     checked = settings.autoSend,

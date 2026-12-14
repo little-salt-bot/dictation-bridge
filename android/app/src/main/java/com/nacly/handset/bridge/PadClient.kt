@@ -383,26 +383,51 @@ class PadClient(private val ctx: Context) {
         return streamSecret(text.toCharArray()) { _, _ -> }
     }
 
-    // Press one shortcut sequence: pairs of (modifier mask, HID usage).
-    // A pair with usage 0x00 is a ~60ms WAIT tick. The pad ACKs
-    // [0x0A][0][status] after executing ALL pairs - flow control mirrors
-    // STREAM: nothing else goes out until the ACK lands.
-    // Returns true on status 0x00, false on any failure/timeout.
-    suspend fun sendShortcut(pairs: List<Pair<Byte, Byte>>): Boolean {
-        if (pairs.isEmpty() || pairs.size > Protocol.SHORTCUT_MAX_PAIRS) return false
-        val payload = ByteArray(2 + 2 * pairs.size)
-        payload[0] = Protocol.OP_SHORTCUT
-        payload[1] = pairs.size.toByte()
-        pairs.forEachIndexed { i, (m, k) ->
-            payload[2 + 2 * i] = m
-            payload[3 + 2 * i] = k
+    // ---- Control channel ----
+    //
+    // What the firmware is doing right now, as opposed to typing text at it.
+    // transport is ZMK's enum: 0 none, 1 USB, 2 BLE. battery is 0xFF when the
+    // firmware does not measure it.
+    data class PadInfo(val layers: Int, val transport: Int, val battery: Int) {
+        val transportName: String
+            get() = when (transport) {
+                1 -> "USB"
+                2 -> "BLE"
+                else -> "no link"
+            }
+
+        val activeLayers: List<Int>
+            get() = (0..15).filter { layers and (1 shl it) != 0 }
+
+        fun summary(): String {
+            val layers = activeLayers.joinToString(",").ifEmpty { "-" }
+            val batt = if (battery == 0xFF) "battery n/a" else "$battery%"
+            return "$transportName, layer $layers, $batt"
         }
-        // Worst case 30 pairs x ~76ms = ~2.3s; give 10s before giving up.
-        val r = sendCmd(payload, timeoutMs = 10_000)
-        return r != null && r.size >= 3 &&
-            r[0] == Protocol.OP_SHORTCUT &&
-            r[1] == 0.toByte() &&
-            r[2] == Protocol.STATUS_OK
+    }
+
+    suspend fun readInfo(): PadInfo? {
+        val r = sendCmd(byteArrayOf(Protocol.OP_STATE), timeoutMs = 3_000) ?: return null
+        if (r.size < 5 || r[0] != Protocol.OP_STATE) return null
+        return PadInfo(
+            layers = (r[1].toInt() and 0xFF) or ((r[2].toInt() and 0xFF) shl 8),
+            transport = r[3].toInt() and 0xFF,
+            battery = r[4].toInt() and 0xFF,
+        )
+    }
+
+    // Tap one HID key. Page 0x07 is the keyboard page, 0x0C the consumer page
+    // that carries media and browser keys - codes plain typed text cannot reach.
+    suspend fun sendKey(mods: Byte, usagePage: Byte, usage: Byte): Boolean {
+        val payload = byteArrayOf(Protocol.OP_KEY, mods, usagePage, usage)
+        val r = sendCmd(payload, timeoutMs = 5_000) ?: return false
+        return r.size >= 3 && r[0] == Protocol.OP_KEY && r[2] == Protocol.STATUS_OK
+    }
+
+    // Select a Bluetooth profile, the BT_SEL behaviour as an op.
+    suspend fun selectBluetoothProfile(index: Int): Boolean {
+        val r = sendCmd(byteArrayOf(Protocol.OP_BT, index.toByte()), timeoutMs = 5_000) ?: return false
+        return r.size >= 3 && r[1] == index.toByte() && r[2] == Protocol.STATUS_OK
     }
 
     // v3.2: run a cumulative key-event sequence (OP_SEQ). Mods stay held

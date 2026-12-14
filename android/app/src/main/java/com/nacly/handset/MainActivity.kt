@@ -170,6 +170,7 @@ private fun HandsetScreen(wavPath: String? = null) {
     // Has the current transcript left the phone yet? Drives the Send button in
     // approval mode, and resets on every new transcription.
     var sent by remember { mutableStateOf(false) }
+    var padInfo by remember { mutableStateOf<com.nacly.handset.bridge.PadClient.PadInfo?>(null) }
     var settings by remember { mutableStateOf(Settings.load(context)) }
     var showSettings by remember { mutableStateOf(false) }
 
@@ -393,9 +394,17 @@ private fun HandsetScreen(wavPath: String? = null) {
                                 // typing problem, not a plumbing problem.
                                 val pong = withContext(Dispatchers.IO) { pad.ping() }
                                 android.util.Log.i("PadClient", "self test ping=$pong")
+                                // Control channel: ask the firmware for its own
+                                // state. This is the thing streaming could never
+                                // tell us - transport, active layers, battery.
+                                val info = withContext(Dispatchers.IO) { pad.readInfo() }
+                                padInfo = info
+                                android.util.Log.i("PadClient", "state ${info?.summary()}")
                             }
                             padStatus = if (ok) {
-                                "Pad: ready (${device.name ?: device.address})"
+                                val where = device.name ?: device.address
+                                padInfo?.let { "Pad: ready ($where) - ${it.summary()}" }
+                                    ?: "Pad: ready ($where)"
                             } else {
                                 "Pad: connect failed"
                             }

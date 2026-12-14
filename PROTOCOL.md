@@ -134,6 +134,53 @@ Typing goes to whatever has keyboard focus on the connected computer.
 The app should warn the user to click into the password field first.
 ## ZMK implementation notes
 
+## Control channel
+
+Streaming text only moves characters. These ops let the app read and drive the
+firmware itself: what the keyboard is doing, which keys to press, which
+Bluetooth profile to use. Same characteristic, same ACK rule - one write in
+flight, the ACK is the flow control.
+
+### 0x0C STATE
+
+Request: `0C`
+Response: `0C [layersLo] [layersHi] [transport] [battery]`
+
+- `layers` is a 16-bit bitmask of active layers, bit 0 being layer 0.
+- `transport` is ZMK's own value: 0 none, 1 USB, 2 BLE.
+- `battery` is 0 to 100, or 0xFF when the build does not measure it.
+
+### 0x0D KEY
+
+Request: `0D [mods] [usagePage] [usage]`
+Response: `0D 00 [status]`
+
+One tap: press, ~10 ms, release. `mods` is the HID modifier mask (bit 1 left
+shift, bit 3 left alt, bit 4 left GUI, bit 3... see `zmk/keys.h`). Page `07` is
+the keyboard page, page `0C` the consumer page that carries media and browser
+keys - codes no typed character can produce.
+
+### 0x0B SEQ
+
+Request: `0B [n] [events...]`
+Response: `0B 00 [status]`
+
+A cumulative sequence, so a chord lands once. Events:
+
+- `01 [mods] [usage] [waitMs]` key down, modifiers stay held
+- `02 [mods] [usage] [waitMs]` key up, releases those modifiers
+- `03 [mods] [usage] [waitMs]` tap
+- `04 [msLo] [msHi]` wait
+
+The whole frame is one write, so it obeys the same 62-byte budget as a chunk.
+
+### 0x0E BT
+
+Request: `0E [profile]`
+Response: `0E [profile] [status]`
+
+Select a Bluetooth profile - the `BT_SEL` behaviour as an op. Profile 0 to 4.
+
 This firmware side is a ZMK module (`zmk/`), not the ESP32 pad. Two things
 differ from the original, both because ZMK owns the BLE stack:
 

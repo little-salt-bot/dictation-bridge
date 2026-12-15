@@ -83,6 +83,10 @@ data class Settings(
     // On by default: the main screen no longer has a manual send button, so a take has
     // to reach its target on its own or the text would sit in the card and go nowhere.
     val autoSend: Boolean = true,
+    // Off by default: a take goes straight to its target. On: the transcript lands
+    // in an editable box and only leaves when Send is tapped, and the box accepts
+    // typed text with no audio at all.
+    val editBeforeSend: Boolean = false,
 
     // Input
     val pttMode: String = PTT_HOLD,
@@ -127,6 +131,7 @@ data class Settings(
         put("append_trailing_space", appendTrailingSpace)
         put("enter_after", enterAfter)
         put("auto_send", autoSend)
+        put("edit_before_send", editBeforeSend)
         put("ptt_mode", pttMode)
         put("show_timing", showTiming)
         put("replacements", JSONArray().apply {
@@ -175,6 +180,7 @@ data class Settings(
                 appendTrailingSpace = raw.optBoolean("append_trailing_space", true),
                 enterAfter = raw.optBoolean("enter_after", false),
                 autoSend = raw.optBoolean("auto_send", true),
+                editBeforeSend = raw.optBoolean("edit_before_send", false),
                 pttMode = raw.optString("ptt_mode", PTT_HOLD),
                 showTiming = raw.optBoolean("show_timing", false),
                 replacements = rules,

@@ -57,7 +57,7 @@ class BridgeCodecTest {
 
     @Test
     fun `default chunking keeps every frame inside one ATT write`() {
-        // 62 data bytes + 3 header bytes = 65, the ATT MTU ZMK negotiates.
+        // 59 data bytes + 3 header bytes = 62, the ATT payload the firmware accepts.
         val text = "The quick brown fox jumps over the lazy dog, twice over. ".repeat(10)
         val chunks = BridgeCodec.chunks(text)
         assertTrue("expected several chunks", chunks.size > 1)
@@ -70,7 +70,7 @@ class BridgeCodecTest {
     @Test
     fun `one frame of the largest size fits a single write`() {
         val frame = BridgeCodec.streamFrame(0, ByteArray(Protocol.CHUNK_MAX))
-        assertEquals(65, frame.size)
+        assertEquals(62, frame.size)
         assertEquals(Protocol.STATUS_OK, BridgeCodec.decodeStream(frame).status)
     }
 

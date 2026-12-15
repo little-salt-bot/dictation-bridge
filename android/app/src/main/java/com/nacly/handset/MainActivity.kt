@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -64,6 +67,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -254,7 +258,8 @@ private fun HandsetScreen(wavPath: String? = null) {
         if (capture.start()) {
             recording = true
             transcribing = false
-            transcript = ""
+            // In edit mode the box may hold typed text: a failed take must not wipe it.
+            if (!settings.editBeforeSend) transcript = ""
             result = null
             delivery = ""
             status = "Listening..."
@@ -292,8 +297,9 @@ private fun HandsetScreen(wavPath: String? = null) {
                 sent = false
                 // Auto-send is the default: stop talking and the text is
                 // already on the computer. With it off, the Send button
-                // appears under the transcript instead.
-                if (settings.autoSend) deliver(it.text)
+                // appears under the transcript instead. In edit mode the box
+                // is the point, so the take always waits for Send.
+                if (settings.autoSend && !settings.editBeforeSend) deliver(it.text)
             }.onFailure {
                 transcribing = false
                 status = "Transcription failed: ${it.message}"
@@ -351,7 +357,7 @@ private fun HandsetScreen(wavPath: String? = null) {
             )
             // Same delivery step the microphone path uses, so the hook proves the whole pipe.
             sent = false
-            if (settings.autoSend) deliver(it.text)
+            if (settings.autoSend && !settings.editBeforeSend) deliver(it.text)
         }.onFailure {
             status = "File transcribe failed: ${it.message}"
             Log.e("HandsetWav", "file transcribe failed", it)
@@ -440,6 +446,7 @@ private fun HandsetScreen(wavPath: String? = null) {
                 progress = progress,
                 recording = recording,
                 pttMode = settings.pttMode,
+                editing = settings.editBeforeSend,
                 onDownload = {
                     stage = Stage.Downloading
                     scope.launch {
@@ -486,7 +493,18 @@ private fun HandsetScreen(wavPath: String? = null) {
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (transcript.isEmpty()) {
+                if (settings.editBeforeSend) {
+                    EditCard(
+                        text = transcript,
+                        onChange = { transcript = it },
+                        canSend = transcript.isNotBlank() && !transcribing,
+                        onCopy = { copyTranscript() },
+                        onSend = { deliver(transcript) },
+                    )
+                    if (delivery.isNotEmpty()) {
+                        DeliveryLine(text = delivery, ok = deliveryOk)
+                    }
+                } else if (transcript.isEmpty()) {
                     Text(
                         if (stage == Stage.Ready) "Your transcript will appear here."
                         else "The engine is not ready yet.",
@@ -615,6 +633,7 @@ private fun ActionArea(
     progress: Float,
     recording: Boolean,
     pttMode: String,
+    editing: Boolean,
     onDownload: () -> Unit,
     onRetry: () -> Unit,
     onStart: () -> Unit,
@@ -625,6 +644,9 @@ private fun ActionArea(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
+            // Keeps the bar above the keyboard so the action and the editable
+            // box stay reachable while typing.
+            .imePadding()
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -657,7 +679,7 @@ private fun ActionArea(
             }
             Stage.Ready -> {
                 Text(
-                    helperText(pttMode, recording),
+                    helperText(pttMode, recording, editing),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -665,6 +687,7 @@ private fun ActionArea(
                     mode = pttMode,
                     enabled = true,
                     recording = recording,
+                    editing = editing,
                     onStart = onStart,
                     onStop = onStop,
                 )
@@ -673,11 +696,72 @@ private fun ActionArea(
     }
 }
 
-private fun helperText(pttMode: String, recording: Boolean): String = when {
-    pttMode == PTT_HOLD && recording -> "Release to send."
-    pttMode == PTT_HOLD -> "Hold while you speak. Release to send."
-    recording -> "Tap again to send."
-    else -> "Tap once to start. Tap again to send."
+private fun helperText(pttMode: String, recording: Boolean, editing: Boolean): String {
+    val verb = if (editing) "edit" else "send"
+    return when {
+        pttMode == PTT_HOLD && recording -> "Release to $verb."
+        pttMode == PTT_HOLD -> "Hold while you speak. Release to $verb."
+        recording -> "Tap again to $verb."
+        else -> "Tap once to start. Tap again to $verb."
+    }
+}
+
+/**
+ * The editable text box, shown when "Edit before sending" is on.
+ *
+ * The same state holds the transcript and the typed text, so a take drops its
+ * transcript in here and the user edits from there; typing with no audio at all
+ * works because nothing in this box needs the microphone or the engine.
+ */
+@Composable
+private fun EditCard(
+    text: String,
+    onChange: (String) -> Unit,
+    canSend: Boolean,
+    onCopy: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Text",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onCopy, enabled = text.isNotEmpty()) { Text("Copy") }
+                TextButton(onClick = onSend, enabled = canSend) { Text("Send") }
+            }
+            BasicTextField(
+                value = text,
+                onValueChange = onChange,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp)
+                    .semantics { contentDescription = "Editable text" },
+                decorationBox = { field ->
+                    Box {
+                        if (text.isEmpty()) {
+                            Text(
+                                "Speak or type. Edit, then tap Send.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        field()
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -783,6 +867,7 @@ private fun DictationButton(
     mode: String,
     enabled: Boolean,
     recording: Boolean,
+    editing: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -800,9 +885,9 @@ private fun DictationButton(
     }
     val label = when {
         !enabled -> "Engine not ready"
-        hold && recording -> "Release to send"
+        hold && recording -> if (editing) "Release to finish" else "Release to send"
         hold -> "Hold to talk"
-        recording -> "Tap to send"
+        recording -> if (editing) "Tap to finish" else "Tap to send"
         else -> "Tap to talk"
     }
 

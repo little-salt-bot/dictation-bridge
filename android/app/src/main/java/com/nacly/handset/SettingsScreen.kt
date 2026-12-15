@@ -154,6 +154,14 @@ fun SettingsScreen(
 
             // ---- Output ----
             SettingsGroup("Output") {
+                SwitchRow(
+                    label = "Edit before sending",
+                    hint = "Text lands in a text box you can edit, then Send. " +
+                        "Type in it and send with no audio too.",
+                    checked = settings.editBeforeSend,
+                    onChange = { onChange(settings.copy(editBeforeSend = it)) },
+                )
+                RowDivider()
                 PickerRow(
                     label = "Send transcript to",
                     value = when (settings.sendTarget) {
@@ -185,7 +193,11 @@ fun SettingsScreen(
                 RowDivider()
                 SwitchRow(
                     label = "Send automatically",
-                    hint = "Off: the transcript waits, and a Send button appears under it.",
+                    hint = if (settings.editBeforeSend) {
+                        "Not used while Edit before sending is on."
+                    } else {
+                        "Off: the transcript waits, and a Send button appears under it."
+                    },
                     checked = settings.autoSend,
                     onChange = { onChange(settings.copy(autoSend = it)) },
                 )
